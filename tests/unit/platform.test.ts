@@ -17,6 +17,13 @@ import {
   setDeterministicFallbackMode,
 } from '../../server/ai/mlEngine.ts';
 import { deviceSimulator } from '../../server/simulator/deviceSimulator.ts';
+import {
+  liveGatewayClient,
+  normalizeLiveBleFrame,
+  normalizeLiveUhfRecord,
+  parseGatewayTimestamp,
+  vbattMvToPercent,
+} from '../../server/collectors/liveGatewayClient.ts';
 
 initializeDatabase();
 
@@ -108,4 +115,100 @@ test('Simulator handles misplaced item and reader outage scenarios', () => {
 
   // Restore clean state
   deviceSimulator.reset();
+});
+
+test('Live gateway normalizers convert UHF positive RSSI and BLE vbatt frames accurately', () => {
+  const uhf = normalizeLiveUhfRecord(
+    {
+      ant: 2,
+      count: 3,
+      epc: '000000000000000000000977',
+      rssi: 87,
+      serialno: '100EHH5323020053',
+      timestamp: '2026-11-27 13:16:38.768',
+    },
+    '2026-11-27T18:16:40+00:00'
+  );
+  assert.equal(uhf.input.rssi, -87);
+  assert.equal(uhf.input.reader_id, 'RDR-GW-100EHH5323020053');
+  assert.equal(uhf.input.antenna_id, 'RDR-GW-100EHH5323020053-ANT2');
+  assert.equal(uhf.input.data_source, 'HARDWARE');
+  assert.equal(uhf.input.is_simulated, false);
+  assert.equal(parseGatewayTimestamp('2026-11-27 13:16:38.768'), '2026-11-27T13:16:38.768Z');
+
+  assert.equal(vbattMvToPercent(3019), 100);
+  assert.equal(vbattMvToPercent(2500), 50);
+
+  const ble = normalizeLiveBleFrame(
+    '304A2657BF44',
+    { type: 8, dmac: 'BC572925C80E', vbatt: 2800, temp: 25.25, advCnt: 16345684, rssi: -79, time: '2026-11-27 18:16:42.758' },
+    '2026-11-27T18:16:43+00:00'
+  );
+  assert.equal(ble.input.gateway_id, 'GW-LIVE-304A2657BF44');
+  assert.equal(ble.input.beacon_id, 'BC572925C80E');
+  assert.equal(ble.input.battery_pct, 80);
+  assert.equal(ble.input.temp_c, 25.25);
+  assert.equal(ble.input.data_source, 'HARDWARE');
+  assert.equal(ble.input.is_simulated, false);
+});
+
+test('Live gateway client fetches, ingests as HARDWARE, and dispatches results', async () => {
+  const dispatchedEvents: Array<{ event: string; payload: unknown }> = [];
+  liveGatewayClient.setBroadcaster((event, payload) => {
+    dispatchedEvents.push({ event, payload });
+  });
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/uhfrfid/telemetry/latest')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            received_at: '2026-11-27T18:20:00+00:00',
+            data: [{ ant: 1, count: 1, customcode: '', epc: '000000000000000000000999', rssi: 72, serialno: '100EHH5323020053', timestamp: '2026-11-27 18:19:59.100' }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          received_at: '2026-11-27T18:20:01+00:00',
+          data: {
+            msg: 'advData',
+            gmac: '304A2657BF44',
+            obj: [{ type: 8, dmac: 'BC572925C80E', vbatt: 3000, temp: 24.5, advCnt: 100, rssi: -68, time: '2026-11-27 18:20:00.500' }],
+          },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const syncRes = await liveGatewayClient.syncEndpoints(['uhfrfid_latest', 'ble_latest']);
+    assert.equal(syncRes.results.length, 2);
+    assert.equal(syncRes.results[0].ok, true);
+    assert.equal(syncRes.results[0].recordsIngested, 1);
+    assert.equal(syncRes.results[1].ok, true);
+    assert.equal(syncRes.results[1].recordsIngested, 1);
+
+    const hwRfid = db.prepare("SELECT data_source, is_simulated, rssi FROM rfid_raw_observations WHERE epc = '000000000000000000000999'").get() as {
+      data_source: string;
+      is_simulated: number;
+      rssi: number;
+    };
+    assert.equal(hwRfid.data_source, 'HARDWARE');
+    assert.equal(hwRfid.is_simulated, 0);
+    assert.equal(hwRfid.rssi, -72);
+
+    const dispatchEvent = dispatchedEvents.find((e) => e.event === 'gateway:dispatch');
+    assert.ok(dispatchEvent);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

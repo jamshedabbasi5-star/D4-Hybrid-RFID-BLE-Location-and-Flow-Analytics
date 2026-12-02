@@ -98,7 +98,7 @@ export const AssetHistoryDrawer: React.FC<AssetDrawerProps> = ({ assetId, onClos
         <div>
           <h4 className="font-semibold text-slate-900 mb-2">Associated RFID Inventory ({data.items.length})</h4>
           {data.items.length === 0 ? (
-            <p className="text-slate-500">No RFID items currently paired with this cart.</p>
+            <p className="text-slate-500">No paired RFID items</p>
           ) : (
             <div className="border border-slate-200 rounded-md divide-y divide-slate-100">
               {data.items.map((it) => (

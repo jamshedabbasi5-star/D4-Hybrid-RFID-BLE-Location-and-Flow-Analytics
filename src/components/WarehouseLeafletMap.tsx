@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { Layers, Maximize2, Plus, Settings2, X } from 'lucide-react';
+import { Maximize2, Plus, Settings2, X } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import type {
   AlertItem,
@@ -461,12 +461,12 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
         <div className="flex items-center gap-3">
           <span className="text-sm font-semibold text-slate-900">{warehouse.name}</span>
           <span className="text-xs text-slate-500 font-mono tabular-nums">
-            {warehouse.width_m}m × {warehouse.height_m}m · Mode:{' '}
+            {warehouse.width_m}m × {warehouse.height_m}m ·{' '}
             {warehouse.positioning_mode === 'BLE_AOA'
-              ? 'BLE AoA Positioning'
+              ? 'BLE AoA'
               : warehouse.positioning_mode === 'BLE_RSSI_ZONE'
-                ? 'BLE RSSI Zone Estimation'
-                : 'Simulated Positioning'}
+                ? 'BLE RSSI Zone'
+                : 'Simulated'}
           </span>
         </div>
 
@@ -565,10 +565,6 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
           <span className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rotate-45 bg-violet-600 inline-block" /> AoA Anchor
           </span>
-        </div>
-        <div className="text-slate-500 flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5" />
-          <span>Click any asset marker to inspect history and fusion evidence</span>
         </div>
       </div>
 

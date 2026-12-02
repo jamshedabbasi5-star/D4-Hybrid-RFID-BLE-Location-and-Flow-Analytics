@@ -69,10 +69,10 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
 
   const positioningLabel =
     warehouse.positioning_mode === 'BLE_AOA'
-      ? 'BLE AoA Positioning Mode · Sub-meter azimuth/elevation triangulation active'
+      ? 'BLE AoA Mode'
       : warehouse.positioning_mode === 'BLE_RSSI_ZONE'
-        ? 'BLE RSSI Zone Estimation Mode · Zone-level probability estimation only'
-        : 'Simulated Positioning Mode · Simulated RFID, BLE, and AoA telemetry active';
+        ? 'BLE RSSI Zone Mode'
+        : 'Simulated Mode';
 
   return (
     <div className="space-y-6">
@@ -186,7 +186,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
           <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
             {openAlerts.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                No active alerts. Warehouse operations nominal.
+                No active alerts
               </div>
             ) : (
               openAlerts.slice(0, 6).map((al) => (

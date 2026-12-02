@@ -50,12 +50,7 @@ export const FlowAndCongestionView: React.FC<{
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex items-center justify-between text-xs">
-        <div>
-          <span className="font-semibold text-slate-900">Movement Trajectory, Dwell & Congestion Forecast</span>
-          <span className="text-slate-500 ml-2">
-            · Next-zone probabilities, dwell anomaly detection, and 5-minute aisle congestion risk
-          </span>
-        </div>
+        <span className="font-semibold text-slate-900">Movement Trajectory, Dwell & Congestion Forecast</span>
         <button
           type="button"
           onClick={load}

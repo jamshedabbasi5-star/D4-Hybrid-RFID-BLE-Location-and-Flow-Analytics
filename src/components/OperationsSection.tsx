@@ -46,7 +46,7 @@ export const AlertsCenterView: React.FC<{
       <div className="space-y-3">
         {filtered.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
-            No alerts matching filter "{statusFilter}".
+            No matching alerts
           </div>
         ) : (
           filtered.map((al) => (
@@ -396,9 +396,6 @@ export const DevicesAndRegistryView: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h3 className="font-display text-sm font-semibold text-slate-900">Operating Positioning Mode</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Separates calibrated BLE AoA CTE triangulation from RSSI zone estimation and simulation.
-                </p>
               </div>
               <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
                 {(
@@ -474,7 +471,6 @@ export const DevicesAndRegistryView: React.FC<{
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
             <h3 className="font-display text-sm font-semibold text-slate-900">RFID-to-BLE Identity Association Queue</h3>
-            <span className="text-xs text-slate-500">Multi-cart ambiguities require human verification</span>
           </div>
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -491,7 +487,7 @@ export const DevicesAndRegistryView: React.FC<{
               {mappings.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500">
-                    No active RFID/BLE associations yet.
+                    No associations
                   </td>
                 </tr>
               ) : (

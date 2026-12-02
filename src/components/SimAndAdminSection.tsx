@@ -34,9 +34,6 @@ export const SimulationLabView: React.FC<{
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h3 className="font-display text-sm font-semibold text-slate-900">Hardware Simulator & Fault Injection</h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Simulate cart motion, carton transfers, misplaced inventory, dwell anomalies, congestion, and sensor outages.
-          </p>
         </div>
 
         <div className="flex items-center gap-2">

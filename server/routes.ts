@@ -20,6 +20,11 @@ import {
   setDeterministicFallbackMode,
 } from './ai/mlEngine.js';
 import { deviceSimulator } from './simulator/deviceSimulator.js';
+import {
+  LIVE_GATEWAY_ENDPOINTS,
+  liveGatewayClient,
+  type GatewayEndpointKey,
+} from './collectors/liveGatewayClient.js';
 import { broadcastWs } from './ws.js';
 import type { AlertStatus, PositioningMode, UserRole } from './types.js';
 
@@ -35,6 +40,7 @@ apiRouter.get('/system/health', (_req, res) => {
     timestamp: new Date().toISOString(),
     warehouse: wh,
     simulator: deviceSimulator.getStatus(),
+    liveGateway: liveGatewayClient.getStatus(),
     deterministicFallback: isDeterministicFallbackMode(),
   });
 });
@@ -73,6 +79,10 @@ apiRouter.get('/openapi.json', (_req, res) => {
       '/api/models': { get: { summary: 'AI model registry & evaluation runs' } },
       '/api/reports': { get: { summary: 'Generate structured reports for CSV/Excel/PDF export' } },
       '/api/simulator/status': { get: { summary: 'Get device simulator state' } },
+      '/api/gateway/live/status': { get: { summary: 'Get live hardware gateway API polling & endpoint status' } },
+      '/api/gateway/live/dispatch': { get: { summary: 'Get dispatched live UHF RFID & BLE gateway results' } },
+      '/api/gateway/live/sync': { post: { summary: 'Fetch live data from gateway APIs and dispatch results' } },
+      '/api/gateway/live/polling': { post: { summary: 'Enable or disable background live gateway polling' } },
       '/api/system/audit-logs': { get: { summary: 'Query immutable operator & system audit logs' } },
     },
   });
@@ -351,6 +361,69 @@ apiRouter.post('/aoa/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'O
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid AoA payload' });
   }
+});
+
+// ======================== LIVE HARDWARE GATEWAY APIs ========================
+apiRouter.get('/gateway/live/status', requireAuth, (_req, res) => {
+  res.json(liveGatewayClient.getStatus());
+});
+
+apiRouter.get('/gateway/live/dispatch', requireAuth, (_req, res) => {
+  res.json(liveGatewayClient.getDispatchSnapshot());
+});
+
+apiRouter.post('/gateway/live/sync', requireAuth, async (req: AuthedRequest, res) => {
+  const requestedKey = req.body?.endpointKey ? String(req.body.endpointKey) : null;
+  const requestedKeys = Array.isArray(req.body?.keys) ? (req.body.keys as string[]) : null;
+  const validKeys = Object.keys(LIVE_GATEWAY_ENDPOINTS) as GatewayEndpointKey[];
+
+  let keysToSync: GatewayEndpointKey[] = validKeys;
+  if (requestedKey) {
+    if (!validKeys.includes(requestedKey as GatewayEndpointKey)) {
+      res.status(400).json({ error: `Unknown gateway endpointKey: ${requestedKey}` });
+      return;
+    }
+    keysToSync = [requestedKey as GatewayEndpointKey];
+  } else if (requestedKeys && requestedKeys.length > 0) {
+    keysToSync = requestedKeys.filter((k): k is GatewayEndpointKey => validKeys.includes(k as GatewayEndpointKey));
+    if (keysToSync.length === 0) {
+      res.status(400).json({ error: 'No valid gateway endpoint keys provided' });
+      return;
+    }
+  }
+
+  const syncResult = await liveGatewayClient.syncEndpoints(keysToSync);
+  writeAuditLog(req.user!.email, req.user!.role, 'LIVE_GATEWAY_SYNC', 'GATEWAY_API', keysToSync.join(','), {
+    results: syncResult.results.map((r) => ({
+      endpointKey: r.endpointKey,
+      ok: r.ok,
+      fetched: r.recordsFetched,
+      ingested: r.recordsIngested,
+    })),
+  });
+
+  res.json({
+    ok: syncResult.results.every((r) => r.ok),
+    dispatchedAt: new Date().toISOString(),
+    results: syncResult.results,
+    dispatchLog: syncResult.dispatchLog,
+    snapshot: liveGatewayClient.getDispatchSnapshot(),
+  });
+});
+
+apiRouter.post('/gateway/live/polling', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req: AuthedRequest, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  const intervalMs = Number(req.body?.intervalMs ?? 5000);
+  if (enabled) {
+    liveGatewayClient.start(intervalMs);
+  } else {
+    liveGatewayClient.stop();
+  }
+  writeAuditLog(req.user!.email, req.user!.role, 'LIVE_GATEWAY_POLLING', 'GATEWAY_API', 'POLLER', {
+    enabled,
+    intervalMs,
+  });
+  res.json(liveGatewayClient.getStatus());
 });
 
 // ======================== ASSETS, TRACKING, LOCATIONS, FUSION ========================

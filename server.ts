@@ -7,6 +7,7 @@ import { db, initializeDatabase } from './server/db.js';
 import { apiRouter } from './server/routes.js';
 import { attachWebSocketServer, broadcastWs } from './server/ws.js';
 import { deviceSimulator } from './server/simulator/deviceSimulator.js';
+import { liveGatewayClient } from './server/collectors/liveGatewayClient.js';
 
 dotenv.config();
 
@@ -36,6 +37,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 async function bootstrap() {
   initializeDatabase();
   deviceSimulator.setBroadcaster(broadcastWs);
+  liveGatewayClient.setBroadcaster(broadcastWs);
 
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -75,6 +77,7 @@ async function bootstrap() {
 
   const shutdown = () => {
     deviceSimulator.stop();
+    liveGatewayClient.stop();
     try {
       db.close();
     } catch {
@@ -91,6 +94,8 @@ async function bootstrap() {
     console.log(`[AIoT Platform] Listening on http://0.0.0.0:${PORT}`);
     // Start live simulator automatically so assets and telemetry stream immediately in preview
     deviceSimulator.start(2500);
+    // Start live hardware gateway API polling & dispatcher
+    liveGatewayClient.start(5000);
   });
 }
 

@@ -10,6 +10,7 @@ import {
   Map as MapIcon,
   Radio,
   Route,
+  Server,
 } from 'lucide-react';
 import { apiFetch, clearAuth, getStoredToken, getStoredUser, useLiveWebSocket } from './services/api';
 import { LoginView } from './components/LoginView';
@@ -19,6 +20,7 @@ import { AssetHistoryDrawer, InventoryAnalyticsView, LiveTrackingView } from './
 import { FlowAndCongestionView } from './components/AnalyticsAndOptimizationSection';
 import { AlertsCenterView, DevicesAndRegistryView } from './components/OperationsSection';
 import { ReportsAndAdminView, SimulationLabView } from './components/SimAndAdminSection';
+import { LiveGatewaySection } from './components/LiveGatewaySection';
 import type {
   AlertItem,
   AoaAnchor,
@@ -41,6 +43,7 @@ type NavTab =
   | 'flow'
   | 'alerts'
   | 'devices'
+  | 'gateway'
   | 'simulator'
   | 'reports';
 
@@ -52,6 +55,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'flow', label: 'Flow & Congestion', icon: Route },
   { id: 'alerts', label: 'Alerts', icon: AlertTriangle },
   { id: 'devices', label: 'Devices', icon: Radio },
+  { id: 'gateway', label: 'Live Gateway', icon: Server },
   { id: 'simulator', label: 'Simulator', icon: FlaskConical },
   { id: 'reports', label: 'Reports & Users', icon: FileText },
 ];
@@ -77,6 +81,8 @@ export default function App() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [congestionMap, setCongestionMap] = useState<Record<string, number>>({});
   const [simRunning, setSimRunning] = useState(false);
+  const [gatewayActive, setGatewayActive] = useState(false);
+  const [gatewayDispatchRev, setGatewayDispatchRev] = useState(0);
 
   const [kpis, setKpis] = useState({
     totalRfidTags: 0,
@@ -99,7 +105,7 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     if (!getStoredToken()) return;
     try {
-      const [ov, zn, rk, bn, asRes, invRes, devRes, alRes, congRes, simRes] = await Promise.all([
+      const [ov, zn, rk, bn, asRes, invRes, devRes, alRes, congRes, simRes, gwRes] = await Promise.all([
         apiFetch<{
           warehouse: Warehouse;
           kpis: typeof kpis;
@@ -115,6 +121,7 @@ export default function App() {
         apiFetch<{ alerts: AlertItem[] }>('/alerts'),
         apiFetch<{ forecasts: Array<{ zone_id: string; congestion_probability: number }> }>('/congestion'),
         apiFetch<{ running: boolean }>('/simulator/status'),
+        apiFetch<{ pollingEnabled: boolean }>('/gateway/live/status'),
       ]);
 
       setWarehouse(ov.warehouse);
@@ -133,6 +140,7 @@ export default function App() {
       setAnchors(devRes.anchors);
       setAlerts(alRes.alerts);
       setSimRunning(simRes.running);
+      setGatewayActive(gwRes.pollingEnabled);
 
       const cMap: Record<string, number> = {};
       for (const f of congRes.forecasts) cMap[f.zone_id] = f.congestion_probability;
@@ -157,6 +165,11 @@ export default function App() {
   const { connected: wsConnected } = useLiveWebSocket(
     useCallback(
       (event) => {
+        if (event === 'gateway:dispatch') {
+          setGatewayDispatchRev((prev) => prev + 1);
+          refreshAll();
+          return;
+        }
         if (
           event === 'telemetry:tick' ||
           event === 'fusion:update' ||
@@ -191,12 +204,11 @@ export default function App() {
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Dark Navy Enterprise Sidebar */}
       <aside className="w-60 shrink-0 bg-slate-900 text-slate-200 flex flex-col border-r border-slate-800">
-        <div className="px-5 py-5 border-b border-slate-800">
+        <div className="px-5 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2 text-sky-400">
             <Radio className="w-4 h-4 shrink-0" />
             <span className="font-display font-bold text-sm tracking-tight text-white">Hybrid RFID/BLE</span>
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">Location & Flow Analytics</div>
         </div>
 
         <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
@@ -256,6 +268,14 @@ export default function App() {
               <span>{wsConnected ? 'Live' : 'Reconnecting'}</span>
             </span>
             <span className="text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('gateway')}
+              className="text-slate-700 hover:text-sky-700 font-medium transition-colors"
+            >
+              Gateway API: {gatewayActive ? 'Polling' : 'Manual'}
+            </button>
+            <span className="text-slate-300">|</span>
             <span className="text-slate-700 font-medium">
               Simulator: {simRunning ? 'Running' : 'Paused'}
             </span>
@@ -264,7 +284,7 @@ export default function App() {
 
         <main className="flex-1 p-6 overflow-y-auto">
           {!warehouse ? (
-            <div className="p-8 text-center text-sm text-slate-500">Loading facility telemetry...</div>
+            <div className="p-8 text-center text-sm text-slate-500">Loading...</div>
           ) : (
             <>
               {activeTab === 'overview' && (
@@ -340,6 +360,10 @@ export default function App() {
                   assets={assets}
                   onRefresh={refreshAll}
                 />
+              )}
+
+              {activeTab === 'gateway' && (
+                <LiveGatewaySection dispatchRevision={gatewayDispatchRev} onDataSynced={refreshAll} />
               )}
 
               {activeTab === 'simulator' && (
