@@ -272,7 +272,8 @@ apiRouter.post('/rfid/readers', requireAuth, requireRole('Admin', 'Supervisor'),
 
 apiRouter.post('/rfid/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req, res) => {
   try {
-    const normalized = llrpAdapter.normalizePayload(req.body ?? {}, 'HARDWARE', false);
+    const isSimulated = Boolean(req.body?.is_simulated);
+    const normalized = llrpAdapter.normalizePayload(req.body ?? {}, isSimulated ? 'SIMULATOR' : 'HARDWARE', isSimulated);
     const result = ingestRfidObservation(normalized);
     reconcileInventoryAndAssociations();
     broadcastWs('telemetry:tick', { type: 'RFID_INGEST', epc: normalized.epc });
@@ -318,7 +319,8 @@ apiRouter.post('/ble/beacons/:id/pair', requireAuth, requireRole('Admin', 'Super
 
 apiRouter.post('/ble/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req, res) => {
   try {
-    const normalized = bleAdapter.normalizePayload(req.body ?? {}, 'HARDWARE', false);
+    const isSimulated = Boolean(req.body?.is_simulated);
+    const normalized = bleAdapter.normalizePayload(req.body ?? {}, isSimulated ? 'SIMULATOR' : 'HARDWARE', isSimulated);
     const result = ingestBleObservation(normalized);
     const beacon = db.prepare('SELECT asset_id FROM ble_beacons WHERE id = ?').get(normalized.beacon_id) as
       | { asset_id: string | null }
@@ -355,7 +357,8 @@ apiRouter.post('/aoa/anchors/:id/calibrate', requireAuth, requireRole('Admin', '
 
 apiRouter.post('/aoa/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req, res) => {
   try {
-    const normalized = aoaAdapter.normalizePayload(req.body ?? {}, 'HARDWARE', false);
+    const isSimulated = Boolean(req.body?.is_simulated);
+    const normalized = aoaAdapter.normalizePayload(req.body ?? {}, isSimulated ? 'SIMULATOR' : 'HARDWARE', isSimulated);
     const result = ingestAoaMeasurement(normalized);
     res.json({ ok: true, ...result });
   } catch (err) {

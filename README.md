@@ -1,12 +1,12 @@
 # Hybrid RFID/BLE Location and Flow Analytics
 
-A production-oriented AIoT warehouse intelligence platform uniting fixed UHF RAIN RFID readers (LLRP/SDK), BLE gateways (MQTT/HTTP), BLE Angle-of-Arrival (AoA CTE) anchors, probabilistic Bayesian sensor fusion, and AI/ML flow analytics.
+A production-oriented AIoT warehouse intelligence platform uniting fixed UHF RAIN RFID readers (LLRP/SDK), BLE gateways (MQTT/HTTP), BLE Angle-of-Arrival (AoA CTE) anchors, live hardware gateway feeds, probabilistic Bayesian sensor fusion, and AI/ML flow analytics.
 
 ## Architecture Overview
 
 ```
-UHF RFID Readers + BLE Gateways + BLE AoA Anchors
-  -> Hardware Collector Adapters (LLRP / MQTT / HTTP / CTE)
+UHF RFID Readers + BLE Gateways + BLE AoA Anchors + Live Gateway APIs
+  -> Hardware Collector Adapters (LLRP / MQTT / HTTP / CTE / Live Gateway Client)
   -> Event Normalization & Idempotent Raw Telemetry Storage
   -> Hybrid Bayesian Sensor Fusion & RFID/BLE Identity Association
   -> AI/ML Engine (P0 Trajectory & Dwell · P1 Congestion & Slotting)
@@ -36,18 +36,18 @@ docker compose ps
 docker compose logs -f
 ```
 
-Access the Nginx-proxied platform at `http://localhost:8080` (or `${APP_PORT}`).
+Or run `./scripts/setup.sh`. Access the Nginx-proxied platform at `http://localhost:8080` (or `${APP_PORT}`).
 
 ### Container Services
-1. `nginx` — Reverse proxy routing `/`, `/api/`, and `/ws`
-2. `frontend` — React + TypeScript + Vite + Leaflet + Recharts SPA
-3. `backend` — FastAPI REST + WebSocket server (`/api/docs`, `/api/openapi.json`)
-4. `worker` — MQTT Mosquitto consumer bridging device topics to ingestion
-5. `ai-engine` — Python Scikit-learn / LightGBM / ONNX inference microservice
-6. `simulator` — MQTT hardware simulator for demo and fault testing
-7. `postgres` — PostgreSQL 16 + TimescaleDB hypertables & 30-day retention policies
-8. `redis` — Ephemeral state & cache
-9. `mosquitto` — Eclipse Mosquitto MQTT broker (ports 1883 / 9001)
+1. `nginx` (`nginx:1.27-alpine`) — Reverse proxy routing `/` to `frontend:80` and `/api/`, `/ws` to `backend:3000`
+2. `frontend` (`node:22-alpine` -> `nginx:1.27-alpine`) — React + TypeScript + Vite + Leaflet + Recharts SPA
+3. `backend` (`node:22-alpine`) — Express REST + WebSocket server, live hardware gateway client, sensor fusion, and SQLite telemetry store (`app_data:/app/data`)
+4. `worker` (`python:3.12-slim`) — MQTT Mosquitto consumer forwarding device topics (`aiot/#`) to `backend:3000` with JWT auth
+5. `ai-engine` (`python:3.12-slim`) — Python Scikit-learn / LightGBM / ONNX inference microservice (`:8010`)
+6. `simulator` (`python:3.12-slim`) — MQTT hardware simulator for demo and fault testing
+7. `postgres` (`timescale/timescaledb:2.17.2-pg16`) — PostgreSQL 16 + TimescaleDB hypertables & 30-day retention policies
+8. `redis` (`redis:7.4-alpine`) — Ephemeral state & cache
+9. `mosquitto` (`eclipse-mosquitto:2.0.20`) — Eclipse Mosquitto MQTT broker (ports `1883` / `9001`)
 
 ## Positioning Modes
 

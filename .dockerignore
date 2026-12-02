@@ -1,10 +1,16 @@
 node_modules
 dist
 data
+backups
 .git
 .env
+.env.*
+!.env.example
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.log
 __pycache__
 .pytest_cache
+.DS_Store
