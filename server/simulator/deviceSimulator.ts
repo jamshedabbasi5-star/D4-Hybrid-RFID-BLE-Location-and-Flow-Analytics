@@ -42,19 +42,37 @@ class DeviceSimulator {
     };
   }
 
+  private scheduleNextTick(): void {
+    if (!this.running) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (!this.running) return;
+      try {
+        this.runTick();
+      } catch (err) {
+        console.error('[DeviceSimulator] Tick error:', err);
+      }
+      this.scheduleNextTick();
+    }, this.tickIntervalMs);
+  }
+
   start(intervalMs = 2000): void {
     this.tickIntervalMs = Math.max(800, Math.min(10000, intervalMs));
     if (this.running) return;
     this.running = true;
-    this.runTick();
-    this.timer = setInterval(() => this.runTick(), this.tickIntervalMs);
+    try {
+      this.runTick();
+    } catch (err) {
+      console.error('[DeviceSimulator] Initial tick error:', err);
+    }
+    this.scheduleNextTick();
     this.broadcast('simulator:state', this.getStatus());
   }
 
   stop(): void {
     this.running = false;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
     this.broadcast('simulator:state', this.getStatus());
@@ -374,96 +392,110 @@ class DeviceSimulator {
 
   private runTick(): void {
     this.tickCount++;
-    const assets = db.prepare('SELECT id, est_x, est_y, speed_mps, movement_state FROM assets').all() as Array<{
-      id: string;
-      est_x: number | null;
-      est_y: number | null;
-      speed_mps: number;
-      movement_state: string;
-    }>;
-
-    // Move unpaused assets smoothly along warehouse corridor waypoints
-    const waypoints = [
-      [6.5, 8.0],
-      [14.0, 12.5],
-      [22.0, 13.0],
-      [22.0, 5.0],
-      [33.5, 5.5],
-      [42.5, 13.5],
-      [32.0, 13.0],
-      [18.0, 21.0],
-    ];
-
-    const fallback = isDeterministicFallbackMode();
-
-    for (const a of assets) {
-      let motion = this.motionTargets.get(a.id);
-      if (!motion) {
-        const wp = waypoints[(this.tickCount + a.id.length) % waypoints.length];
-        motion = { assetId: a.id, targetX: wp[0], targetY: wp[1], pausedForDwell: a.movement_state === 'DWELL_ANOMALY' };
-        this.motionTargets.set(a.id, motion);
-      }
-
-      let nx = a.est_x ?? 16;
-      let ny = a.est_y ?? 13;
-      let speed = a.speed_mps;
-
-      if (!motion.pausedForDwell) {
-        const dx = motion.targetX - nx;
-        const dy = motion.targetY - ny;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 1.2) {
-          const nextWp = waypoints[Math.floor(Math.random() * waypoints.length)];
-          motion.targetX = nextWp[0];
-          motion.targetY = nextWp[1];
-          speed = 0.0;
-        } else {
-          const step = 1.6;
-          nx = Number((nx + (dx / dist) * step).toFixed(2));
-          ny = Number((ny + (dy / dist) * step).toFixed(2));
-          speed = Number((0.8 + Math.random() * 0.55).toFixed(2));
-        }
-        db.prepare('UPDATE assets SET est_x = ?, est_y = ?, speed_mps = ? WHERE id = ?').run(nx, ny, speed, a.id);
-      } else {
-        db.prepare('UPDATE assets SET speed_mps = 0 WHERE id = ?').run(a.id);
-      }
-
-      this.emitTelemetryForAsset(a.id, nx, ny);
-      runSensorFusionForAsset(a.id, { useDeterministicFallback: fallback });
-    }
-
-    // Periodic RFID shelf sweep for non-occluded inventory items
-    const sampleItems = db
-      .prepare('SELECT id, epc, expected_zone_id, observed_zone_id, occluded FROM inventory_items ORDER BY RANDOM() LIMIT 6')
-      .all() as Array<{ id: string; epc: string; expected_zone_id: string; observed_zone_id: string | null; occluded: number }>;
-
     const nowIso = new Date().toISOString();
-    for (const it of sampleItems) {
-      if (it.occluded) continue;
-      const zone = it.observed_zone_id ?? it.expected_zone_id;
-      const readerId = zone === 'Z-BAYB' ? 'RDR-BAY-B' : 'RDR-BAY-A';
-      try {
-        const obs = llrpAdapter.normalizePayload(
-          {
-            reader_id: readerId,
-            antenna_id: `${readerId}-ANT${(this.tickCount % 4) + 1}`,
-            epc: it.epc,
-            rssi: Math.round(-54 - Math.random() * 14),
-            phase_rad: Number((Math.random() * 3.14).toFixed(2)),
-            observed_at: nowIso,
-          },
-          'SIMULATOR',
-          true
-        );
-        ingestRfidObservation(obs);
-      } catch {
-        // Reader offline
-      }
-    }
+    let trajectories: ReturnType<typeof predictAssetTrajectories> = [];
+    let congestion: ReturnType<typeof forecastCongestion> = [];
 
-    reconcileInventoryAndAssociations();
-    const trajectories = predictAssetTrajectories();
-    const congestion = forecastCongestion();
+    db.exec('BEGIN');
+    try {
+      const assets = db.prepare('SELECT id, est_x, est_y, speed_mps, movement_state FROM assets').all() as Array<{
+        id: string;
+        est_x: number | null;
+        est_y: number | null;
+        speed_mps: number;
+        movement_state: string;
+      }>;
+
+      // Move unpaused assets smoothly along warehouse corridor waypoints
+      const waypoints = [
+        [6.5, 8.0],
+        [14.0, 12.5],
+        [22.0, 13.0],
+        [22.0, 5.0],
+        [33.5, 5.5],
+        [42.5, 13.5],
+        [32.0, 13.0],
+        [18.0, 21.0],
+      ];
+
+      const fallback = isDeterministicFallbackMode();
+
+      for (const a of assets) {
+        let motion = this.motionTargets.get(a.id);
+        if (!motion) {
+          const wp = waypoints[(this.tickCount + a.id.length) % waypoints.length];
+          motion = { assetId: a.id, targetX: wp[0], targetY: wp[1], pausedForDwell: a.movement_state === 'DWELL_ANOMALY' };
+          this.motionTargets.set(a.id, motion);
+        }
+
+        let nx = a.est_x ?? 16;
+        let ny = a.est_y ?? 13;
+        let speed = a.speed_mps;
+
+        if (!motion.pausedForDwell) {
+          const dx = motion.targetX - nx;
+          const dy = motion.targetY - ny;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 1.2) {
+            const nextWp = waypoints[Math.floor(Math.random() * waypoints.length)];
+            motion.targetX = nextWp[0];
+            motion.targetY = nextWp[1];
+            speed = 0.0;
+          } else {
+            const step = 1.6;
+            nx = Number((nx + (dx / dist) * step).toFixed(2));
+            ny = Number((ny + (dy / dist) * step).toFixed(2));
+            speed = Number((0.8 + Math.random() * 0.55).toFixed(2));
+          }
+          db.prepare('UPDATE assets SET est_x = ?, est_y = ?, speed_mps = ? WHERE id = ?').run(nx, ny, speed, a.id);
+        } else {
+          db.prepare('UPDATE assets SET speed_mps = 0 WHERE id = ?').run(a.id);
+        }
+
+        this.emitTelemetryForAsset(a.id, nx, ny);
+        runSensorFusionForAsset(a.id, { useDeterministicFallback: fallback });
+      }
+
+      // Periodic RFID shelf sweep for non-occluded inventory items
+      const sampleItems = db
+        .prepare('SELECT id, epc, expected_zone_id, observed_zone_id, occluded FROM inventory_items ORDER BY RANDOM() LIMIT 6')
+        .all() as Array<{ id: string; epc: string; expected_zone_id: string; observed_zone_id: string | null; occluded: number }>;
+
+      for (const it of sampleItems) {
+        if (it.occluded) continue;
+        const zone = it.observed_zone_id ?? it.expected_zone_id;
+        const readerId = zone === 'Z-BAYB' ? 'RDR-BAY-B' : 'RDR-BAY-A';
+        try {
+          const obs = llrpAdapter.normalizePayload(
+            {
+              reader_id: readerId,
+              antenna_id: `${readerId}-ANT${(this.tickCount % 4) + 1}`,
+              epc: it.epc,
+              rssi: Math.round(-54 - Math.random() * 14),
+              phase_rad: Number((Math.random() * 3.14).toFixed(2)),
+              observed_at: nowIso,
+            },
+            'SIMULATOR',
+            true
+          );
+          ingestRfidObservation(obs);
+        } catch {
+          // Reader offline
+        }
+      }
+
+      reconcileInventoryAndAssociations();
+      trajectories = predictAssetTrajectories();
+      congestion = forecastCongestion();
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors
+      }
+      throw err;
+    }
 
     this.broadcast('telemetry:tick', {
       tick: this.tickCount,

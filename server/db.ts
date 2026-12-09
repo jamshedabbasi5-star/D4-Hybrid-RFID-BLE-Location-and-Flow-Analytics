@@ -28,7 +28,7 @@ function openDatabaseSafe(): DatabaseSync {
   const configure = (instance: DatabaseSync) => {
     instance.exec('PRAGMA busy_timeout = 5000;');
     if (DB_PATH !== ':memory:') {
-      instance.exec('PRAGMA journal_mode = DELETE;');
+      instance.exec('PRAGMA journal_mode = WAL;');
     }
     instance.exec('PRAGMA synchronous = NORMAL;');
     instance.exec('PRAGMA foreign_keys = ON;');
@@ -39,9 +39,16 @@ function openDatabaseSafe(): DatabaseSync {
     return instance;
   };
 
+  let instance: DatabaseSync | undefined;
   try {
-    return configure(new DatabaseSync(DB_PATH));
+    instance = new DatabaseSync(DB_PATH);
+    return configure(instance);
   } catch (err) {
+    try {
+      instance?.close();
+    } catch {
+      // ignore close errors on corrupted handle
+    }
     console.warn('[DB] Corrupted SQLite file detected; recreating clean database:', err);
     removeCorruptedSqliteFiles(DB_PATH);
     return configure(new DatabaseSync(DB_PATH));

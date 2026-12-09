@@ -1,6 +1,31 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
+@theme {
+  --color-slate-50: #faf7f3;
+  --color-slate-100: #f5eee7;
+  --color-slate-200: #eaddd2;
+  --color-slate-300: #d6c5b7;
+  --color-slate-400: #8c796c;
+  --color-slate-500: #6d5e54;
+  --color-slate-600: #594b42;
+  --color-slate-700: #473a32;
+  --color-slate-800: #352a23;
+  --color-slate-900: #231a15;
+  --color-slate-950: #19110d;
+  --color-sky-50: #fff4eb;
+  --color-sky-100: #ffead8;
+  --color-sky-200: #f9d2b5;
+  --color-sky-300: #f2ad83;
+  --color-sky-400: #dc7a45;
+  --color-sky-500: #cd5823;
+  --color-sky-600: #c43e04;
+  --color-sky-700: #aa3400;
+  --color-sky-800: #8f2d00;
+  --color-sky-900: #742600;
+  --color-sky-950: #4c1700;
+}
+
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -10,8 +35,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--color-slate-50);
+    color: var(--color-slate-900);
   }
 
   h1, h2, h3, h4, .font-display {
@@ -22,6 +47,40 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  :where(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid var(--color-sky-600);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    :where(button, input, select, textarea):not(.leaflet-container *) {
+      min-height: 44px;
+    }
+  }
+}
+
+.workspace-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(110deg, #9d2e00, #c43e04 60%, #df520f);
+}
+
+.workspace-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 52%;
+  z-index: -1;
+  background: repeating-linear-gradient(0deg, transparent 0 18px, #edac76 19px 23px, transparent 24px 35px),
+    repeating-linear-gradient(90deg, #55291b 0 11px, #b77845 12px 35px, #763a25 36px 44px);
+  mask-image: linear-gradient(90deg, transparent, #000);
+  transform: perspective(250px) rotateY(-23deg) scale(1.2);
+  opacity: .48;
+}
+
+.workspace-content table :is(th, td) {
+  font-size: 0.8125rem;
 }
 
 .tabular-nums {
@@ -30,16 +89,26 @@
 
 /* Leaflet map container overrides for industrial floorplan */
 .leaflet-container {
-  background: #f1f5f9 !important;
+  background: #f7eee5 !important;
   font-family: var(--font-sans) !important;
 }
 
 .warehouse-tooltip {
-  background: #0f172a;
-  color: #f8fafc;
-  border: 1px solid #334155;
+  background: var(--color-slate-900);
+  color: var(--color-slate-50);
+  border: 1px solid var(--color-slate-700);
   border-radius: 6px;
   padding: 6px 10px;
   font-size: 12px;
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+}
+
+.warehouse-selected-label {
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: var(--color-slate-900);
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertTriangle, ArrowUpRight, Radio } from 'lucide-react';
+import { AlertTriangle, Radio } from 'lucide-react';
 import { WarehouseLeafletMap } from './WarehouseLeafletMap';
 import type {
   AlertItem,
@@ -45,7 +45,8 @@ interface OverviewSectionProps {
   congestionMap: Record<string, number>;
   selectedAssetId: string | null;
   onSelectAsset: (id: string) => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, status?: string) => void;
+  onOpenAlert: (alert: AlertItem) => void;
 }
 
 export const OverviewSection: React.FC<OverviewSectionProps> = ({
@@ -64,6 +65,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   selectedAssetId,
   onSelectAsset,
   onNavigate,
+  onOpenAlert,
 }) => {
   const openAlerts = alerts.filter((a) => ['OPEN', 'ACKNOWLEDGED', 'INVESTIGATING', 'ESCALATED'].includes(a.status));
 
@@ -77,36 +79,40 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   return (
     <div className="space-y-6">
       {/* Positioning Mode Banner */}
-      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 text-sm">
-          <Radio className="w-4 h-4 text-sky-700 shrink-0" />
-          <span className="font-medium text-slate-900">{positioningLabel}</span>
+      <div className="workspace-hero rounded-xl px-5 py-5 flex flex-wrap items-center justify-between gap-4 text-white">
+        <div className="flex items-center gap-3">
+          <Radio className="size-8 shrink-0" />
+          <div>
+            <h1 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">Warehouse Overview</h1>
+            <p className="mt-1 text-sm">{warehouse.name} · {positioningLabel}</p>
+          </div>
         </div>
         <button
           type="button"
           onClick={() => onNavigate('devices')}
-          className="text-xs font-medium text-sky-700 hover:text-sky-800 inline-flex items-center gap-1 whitespace-nowrap"
+          className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-50"
         >
-          <span>Configure Mode</span>
-          <ArrowUpRight className="w-3.5 h-3.5" />
+          Configure positioning
         </button>
       </div>
 
       {/* Core KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <button type="button" onClick={() => onNavigate('inventory', kpis.misplacedCount ? 'MISPLACED' : 'ALL')}
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-sky-400 hover:bg-sky-50">
           <div className="text-xs text-slate-500">RFID Tags</div>
           <div className="text-2xl font-display font-bold text-slate-900 mt-1 tabular-nums">{kpis.totalRfidTags}</div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">{kpis.misplacedCount} misplaced</div>
-        </div>
+        </button>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <button type="button" onClick={() => onNavigate('tracking')}
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-sky-400 hover:bg-sky-50">
           <div className="text-xs text-slate-500">BLE Assets</div>
           <div className="text-2xl font-display font-bold text-slate-900 mt-1 tabular-nums">{kpis.totalAssets}</div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
             {kpis.movingAssets} moving · {kpis.stationaryAssets} idle
           </div>
-        </div>
+        </button>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">RFID Readers</div>
@@ -149,31 +155,28 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
         </div>
       </div>
 
-      {/* Interactive Facility Map + Active Alerts */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8">
-          <WarehouseLeafletMap
-            warehouse={warehouse}
-            zones={zones}
-            racks={racks}
-            assets={assets}
-            readers={readers}
-            gateways={gateways}
-            anchors={anchors}
-            inventory={inventory}
-            alerts={alerts}
-            congestionMap={congestionMap}
-            selectedAssetId={selectedAssetId}
-            onSelectAsset={onSelectAsset}
-            compact
-          />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+      {/* Inventory Breakdown by Zone */}
+      <div className="order-2 xl:order-1 min-w-0 bg-white border border-slate-200 rounded-xl p-4">
+        <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">RFID Inventory by Warehouse Zone</h3>
+        <div className="h-56">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Bar dataKey="item_count" name="Tagged Items" fill="#dc500c" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
-
-        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-lg">
+      </div>
+        <div className="order-1 xl:order-2 bg-white border border-slate-200 rounded-lg">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600" />
-              <h3 className="font-display text-sm font-semibold text-slate-900">Actionable Alerts</h3>
+              <h2 className="font-display text-base font-bold text-slate-900">Needs attention</h2>
             </div>
             <button
               type="button"
@@ -208,7 +211,10 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-700 mt-1 leading-relaxed">{al.evidence}</p>
-                  <div className="text-[11px] text-slate-500 mt-1">{al.location_label}</div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-slate-600">{al.location_label}</span>
+                    <button type="button" onClick={() => onOpenAlert(al)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800">View alert</button>
+                  </div>
                 </div>
               ))
             )}
@@ -216,22 +222,23 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
         </div>
       </div>
 
-      {/* Inventory Breakdown by Zone */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4">
-        <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">RFID Inventory by Warehouse Zone</h3>
-        <div className="h-56">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-              <Tooltip />
-              <Bar dataKey="item_count" name="Tagged Items" fill="#0f766e" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
+        <div className="min-w-0">
+          <WarehouseLeafletMap
+            warehouse={warehouse}
+            zones={zones}
+            racks={racks}
+            assets={assets}
+            readers={readers}
+            gateways={gateways}
+            anchors={anchors}
+            inventory={inventory}
+            alerts={alerts}
+            congestionMap={congestionMap}
+            selectedAssetId={selectedAssetId}
+            onSelectAsset={onSelectAsset}
+            compact
+          />
         </div>
-      </div>
     </div>
   );
 };

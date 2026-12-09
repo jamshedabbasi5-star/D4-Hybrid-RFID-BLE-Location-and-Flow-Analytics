@@ -264,13 +264,19 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
 
   if (!snapshot || !activeEndpointState) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-6 text-sm text-slate-500">
-        Loading...
+      <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-600" role={errorMsg ? "alert" : "status"}>
+        {errorMsg || "Loading gateway telemetry…"}
+        {errorMsg && <button type="button" onClick={loadSnapshot} className="ml-3 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">Retry gateway</button>}
       </div>
     );
   }
 
   const syncing = fetchingTarget !== null;
+  const syncTimes = snapshot.dispatchLog.filter((entry) => entry.ok && entry.endpointKey === activeEndpointState.endpointKey)
+    .map((entry) => Date.parse(entry.receivedAt ?? entry.dispatchedAt));
+  if (activeEndpointState.ok && activeEndpointState.receivedAt) syncTimes.push(Date.parse(activeEndpointState.receivedAt));
+  const lastSync = Math.max(-Infinity, ...syncTimes.filter(Number.isFinite));
+  const lastObservation = Math.max(-Infinity, ...activeEndpointState.latestRecords.map((item) => Date.parse(item.observed_at)).filter(Number.isFinite));
 
   return (
     <div className="space-y-4">
@@ -293,7 +299,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
             }`}
           >
             {snapshot.pollingEnabled ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            <span>{snapshot.pollingEnabled ? `Auto-Poll (${Math.round(snapshot.pollIntervalMs / 1000)}s)` : 'Auto-Poll Off'}</span>
+            <span>{snapshot.pollingEnabled ? "Pause auto-polling" : "Start auto-polling"}</span>
           </button>
 
           <button
@@ -313,6 +319,15 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
           {errorMsg}
         </div>
       )}
+
+      <dl className="grid gap-3 sm:grid-cols-3" aria-label={activeEndpointState.label + ' freshness'}>
+        <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Polling status</dt>
+          <dd className="mt-1 text-sm font-bold">{snapshot.pollingEnabled ? 'Every ' + Math.round(snapshot.pollIntervalMs / 1000) + ' seconds' : 'Manual fetch'}</dd></div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Last successful sync · selected feed</dt>
+          <dd className="mt-1 text-sm font-bold">{Number.isFinite(lastSync) ? new Date(lastSync).toLocaleString() : 'No successful sync recorded'}</dd></div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Newest observed reading · selected feed</dt>
+          <dd className="mt-1 text-sm font-bold">{Number.isFinite(lastObservation) ? new Date(lastObservation).toLocaleString() : 'No reading recorded'}</dd></div>
+      </dl>
 
       {/* 4 Compact API Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -476,7 +491,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
               <span className="font-mono">{filteredRecords.length} records</span>
             </div>
             <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {activeEndpointState.dispatchedAt
+              Last fetch attempt: {activeEndpointState.dispatchedAt
                 ? new Date(activeEndpointState.dispatchedAt).toLocaleTimeString()
                 : '—'}
             </div>
@@ -511,7 +526,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                 {(filteredRecords as NormalizedLiveUhfItem[]).length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-8 text-center text-slate-500">
-                      No records
+                      {searchTerm.trim() ? "No matching readings" : activeEndpointState.error ? "The latest fetch failed" : "No readings received"}
                     </td>
                   </tr>
                 ) : (
@@ -565,7 +580,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                 {(filteredRecords as NormalizedLiveBleItem[]).length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-8 text-center text-slate-500">
-                      No records
+                      {searchTerm.trim() ? "No matching readings" : activeEndpointState.error ? "The latest fetch failed" : "No readings received"}
                     </td>
                   </tr>
                 ) : (

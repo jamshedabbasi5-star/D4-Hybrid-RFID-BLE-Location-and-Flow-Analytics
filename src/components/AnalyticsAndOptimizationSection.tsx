@@ -5,7 +5,11 @@ import { apiFetch } from '../services/api';
 
 export const FlowAndCongestionView: React.FC<{
   avgDwellByZone: Array<{ zone_name: string; avg_dwell_sec: number; transitions: number }>;
-}> = ({ avgDwellByZone }) => {
+  onViewZone: (id: string) => void;
+}> = ({ avgDwellByZone, onViewZone }) => {
+  const [loading, setLoading] = useState(true);
+  const [forecastError, setForecastError] = useState(false);
+  const [trajectoryError, setTrajectoryError] = useState(false);
   const [trajectories, setTrajectories] = useState<
     Array<{
       asset_id: string;
@@ -34,26 +38,38 @@ export const FlowAndCongestionView: React.FC<{
     }>
   >([]);
 
-  const load = () => {
-    apiFetch<{ trajectories: typeof trajectories }>('/predictions/trajectories')
-      .then((res) => setTrajectories(res.trajectories))
-      .catch(() => {});
-    apiFetch<{ forecasts: typeof forecasts }>('/congestion')
-      .then((res) => setForecasts(res.forecasts))
-      .catch(() => {});
+  const load = async () => {
+    setLoading(true);
+    const [paths, congestion] = await Promise.allSettled([
+      apiFetch<{ trajectories: typeof trajectories }>('/predictions/trajectories'),
+      apiFetch<{ forecasts: typeof forecasts }>('/congestion'),
+    ]);
+    if (paths.status === 'fulfilled') setTrajectories(paths.value.trajectories);
+    if (congestion.status === 'fulfilled') setForecasts(congestion.value.forecasts);
+    setTrajectoryError(paths.status === 'rejected');
+    setForecastError(congestion.status === 'rejected');
+    setLoading(false);
   };
 
   useEffect(() => {
     load();
   }, []);
 
+  const highestRisk = [...forecasts].sort((a, b) => b.congestion_probability - a.congestion_probability)[0];
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex items-center justify-between text-xs">
-        <span className="font-semibold text-slate-900">Movement Trajectory, Dwell & Congestion Forecast</span>
+        <div>
+          <h2 className="font-display text-base font-bold">{highestRisk ? highestRisk.zone_name : 'Five-minute forecast'}</h2>
+          {highestRisk ? <p className="mt-1 text-sm text-slate-600">
+            {highestRisk.current_carts} carts now · {highestRisk.predicted_carts} predicted · capacity {highestRisk.capacity_carts}. {highestRisk.recommended_action}
+          </p> : <p role="status" className="mt-1 text-sm text-slate-600">{loading ? 'Loading congestion forecast…' : forecastError ? 'Could not load the congestion forecast.' : 'No congestion forecast available yet.'}</p>}
+          {highestRisk && <button type="button" onClick={() => onViewZone(highestRisk.zone_id)} className="mt-2 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white">View zone on map</button>}
+        </div>
         <button
           type="button"
           onClick={load}
+          disabled={loading}
           className="px-3 py-1.5 border border-slate-300 rounded-md hover:bg-slate-50 inline-flex items-center gap-1.5 font-medium"
         >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
@@ -66,6 +82,7 @@ export const FlowAndCongestionView: React.FC<{
           <h3 className="font-display text-sm font-semibold text-slate-900">Live Asset Next-Zone & Dwell Predictions</h3>
         </div>
         <div className="overflow-x-auto">
+          {trajectories.length === 0 && <p role="status" className="px-4 py-3 text-sm text-slate-600">{loading ? 'Loading asset predictions…' : trajectoryError ? 'Could not load asset predictions.' : 'No asset predictions available yet.'}</p>}
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
@@ -118,22 +135,22 @@ export const FlowAndCongestionView: React.FC<{
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-4">
           <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">Average Dwell Duration by Zone (sec)</h3>
           <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
+            {avgDwellByZone.length === 0 ? <p className="text-sm text-slate-600">No dwell history available yet.</p> : <ResponsiveContainer width="100%" height="100%">
               <BarChart data={avgDwellByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
                 <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
                 <Tooltip />
-                <Bar dataKey="avg_dwell_sec" name="Avg Dwell (s)" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="avg_dwell_sec" name="Avg Dwell (s)" fill="#dc500c" radius={[4, 4, 0, 0]} />
               </BarChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </div>
 
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-4">
           <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">5-Minute Congestion Risk by Zone (%)</h3>
           <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
+            {forecasts.length === 0 ? <p className="text-sm text-slate-600">{loading ? 'Loading zone risk…' : forecastError ? 'Zone risk is unavailable.' : 'No zones have a forecast yet.'}</p> : <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={forecasts.map((f) => ({
                   zone: f.zone_name,
@@ -147,7 +164,7 @@ export const FlowAndCongestionView: React.FC<{
                 <Tooltip />
                 <Bar dataKey="probability_pct" name="Congestion Prob (%)" fill="#d97706" radius={[4, 4, 0, 0]} />
               </BarChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </div>
       </div>
@@ -157,7 +174,7 @@ export const FlowAndCongestionView: React.FC<{
         <div className="px-4 py-3 border-b border-slate-200">
           <h3 className="font-display text-sm font-semibold text-slate-900">Aisle Occupancy & Congestion Mitigation</h3>
         </div>
-        <table className="w-full text-xs text-left">
+        <div className="overflow-x-auto"><table className="w-full text-xs text-left">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
             <tr>
               <th className="py-2.5 px-4 font-medium">Zone</th>
@@ -188,7 +205,7 @@ export const FlowAndCongestionView: React.FC<{
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       </div>
     </div>
   );

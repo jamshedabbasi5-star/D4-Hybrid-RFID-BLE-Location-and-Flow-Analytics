@@ -17,18 +17,31 @@ export const AssetHistoryDrawer: React.FC<AssetDrawerProps> = ({ assetId, onClos
     fusion: Array<{ id: string; zone_probabilities_json: string; evidence_json: string; inference_mode: string; model_version: string; computed_at: string }>;
     items: Array<{ id: string; epc: string; sku_code: string; sku_name: string }>;
   } | null>(null);
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!assetId) {
-      setData(null);
-      return;
-    }
-    apiFetch<typeof data>(`/assets/${assetId}/history`)
-      .then(setData)
-      .catch(() => setData(null));
+    setData(null);
+    setError('');
+    if (!assetId) return;
+    const controller = new AbortController();
+    apiFetch<typeof data>('/assets/' + encodeURIComponent(assetId) + '/history', { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setData(result); })
+      .catch((cause) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not load asset history.');
+      });
+    return () => controller.abort();
   }, [assetId]);
 
-  if (!assetId || !data) return null;
+  if (!assetId) return null;
+  if (!data || data.asset.id !== assetId) return (
+    <aside aria-label="Asset details" className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-slate-200 bg-white p-5 shadow-2xl">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-display text-base font-bold">Asset details</h2>
+        <button type="button" onClick={onClose} aria-label="Close asset details" className="rounded-lg p-1.5 hover:bg-slate-100"><X className="size-4" /></button>
+      </div>
+      <p role={error ? 'alert' : 'status'} className="mt-3 text-sm text-slate-600">{error || 'Loading asset history…'}</p>
+    </aside>
+  );
 
   const latestFusion = data.fusion[0];
   const zoneProbs = latestFusion ? (JSON.parse(latestFusion.zone_probabilities_json) as Record<string, number>) : {};
@@ -36,12 +49,12 @@ export const AssetHistoryDrawer: React.FC<AssetDrawerProps> = ({ assetId, onClos
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 w-full max-w-md bg-white border-l border-slate-200 shadow-2xl flex flex-col">
-      <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
+      <div className="px-5 py-4 border-b border-sky-200 flex items-center justify-between bg-sky-50 text-slate-900">
         <div>
-          <div className="text-xs text-slate-400 font-mono">{data.asset.code} · {data.asset.asset_type}</div>
+          <div className="text-xs text-sky-800 font-mono">{data.asset.code} · {data.asset.asset_type}</div>
           <h3 className="font-display text-base font-semibold">{data.asset.name}</h3>
         </div>
-        <button type="button" onClick={onClose} className="p-1.5 text-slate-300 hover:text-white">
+        <button type="button" onClick={onClose} aria-label="Close asset details" className="rounded-lg p-1.5 text-slate-700 hover:bg-sky-100">
           <X className="w-4 h-4" />
         </button>
       </div>
@@ -136,11 +149,15 @@ export const AssetHistoryDrawer: React.FC<AssetDrawerProps> = ({ assetId, onClos
 
 export const LiveTrackingView: React.FC<{
   assets: Asset[];
+  focusedAssetId: string | null;
   onSelectAsset: (id: string) => void;
+  onShowOnMap: (asset: Asset) => void;
   onRunFusion: () => void;
-}> = ({ assets, onSelectAsset, onRunFusion }) => {
+}> = ({ assets, focusedAssetId, onSelectAsset, onShowOnMap, onRunFusion }) => {
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState('ALL');
+  const [technical, setTechnical] = useState(false);
+  const focusedAsset = assets.find((asset) => asset.id === focusedAssetId);
 
   const filtered = assets.filter((a) => {
     const matchesText =
@@ -153,23 +170,29 @@ export const LiveTrackingView: React.FC<{
 
   return (
     <div className="space-y-4">
+      {focusedAsset && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm">
+        <span><strong>{focusedAsset.code}</strong> · {focusedAsset.name} · {focusedAsset.zone_name ?? focusedAsset.current_zone_id ?? 'Zone unknown'}</span>
+        <button type="button" onClick={() => onShowOnMap(focusedAsset)} className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white">Show on map</button>
+      </div>}
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              placeholder="Search asset, beacon ID..."
+              aria-label="Search assets by name, code or beacon"
+              placeholder="Search asset or beacon…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-60"
+              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-60 max-w-full"
             />
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md text-xs">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
             {['ALL', 'MOVING', 'STATIONARY', 'DWELL_ANOMALY', 'SIGNAL_LOST'].map((st) => (
               <button
                 key={st}
                 type="button"
+                aria-pressed={stateFilter === st}
                 onClick={() => setStateFilter(st)}
                 className={`px-2.5 py-1 rounded whitespace-nowrap ${
                   stateFilter === st ? 'bg-white text-slate-900 font-medium shadow-xs' : 'text-slate-600'
@@ -181,13 +204,16 @@ export const LiveTrackingView: React.FC<{
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-2">
+        <button type="button" aria-pressed={technical} onClick={() => setTechnical(!technical)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50">Technical columns</button>
         <button
           type="button"
           onClick={onRunFusion}
-          className="px-3.5 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md hover:bg-slate-800 whitespace-nowrap"
+          className="px-3.5 py-1.5 bg-sky-600 text-white text-xs font-medium rounded-lg hover:bg-sky-700 whitespace-nowrap"
         >
           Run Sensor Fusion
         </button>
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -197,14 +223,15 @@ export const LiveTrackingView: React.FC<{
               <tr>
                 <th className="py-2.5 px-4 font-medium">Asset ID</th>
                 <th className="py-2.5 px-4 font-medium">Name</th>
-                <th className="py-2.5 px-4 font-medium">BLE Beacon</th>
+                {technical && <th className="py-2.5 px-4 font-medium">BLE Beacon</th>}
                 <th className="py-2.5 px-4 font-medium">Current Zone</th>
-                <th className="py-2.5 px-4 font-medium text-right">Position (m)</th>
+                {technical && <th className="py-2.5 px-4 font-medium text-right">Position (m)</th>}
                 <th className="py-2.5 px-4 font-medium text-right">Confidence</th>
-                <th className="py-2.5 px-4 font-medium text-right">Speed</th>
-                <th className="py-2.5 px-4 font-medium text-right">Dwell</th>
+                {technical && <><th className="py-2.5 px-4 font-medium text-right">Speed</th>
+                <th className="py-2.5 px-4 font-medium text-right">Dwell</th></>}
                 <th className="py-2.5 px-4 font-medium">Status</th>
                 <th className="py-2.5 px-4 font-medium text-right">Last Seen</th>
+                <th className="py-2.5 px-4 font-medium"><span className="sr-only">Asset actions</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -214,26 +241,29 @@ export const LiveTrackingView: React.FC<{
                   onClick={() => onSelectAsset(a.id)}
                   className="hover:bg-slate-50 cursor-pointer transition-colors"
                 >
-                  <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{a.code}</td>
-                  <td className="py-2.5 px-4 text-slate-800">{a.name}</td>
-                  <td className="py-2.5 px-4 font-mono text-slate-600">
+                  <td className="py-2.5 px-4 font-mono font-semibold whitespace-nowrap"><button type="button" onClick={(event) => {
+                    event.stopPropagation();
+                    onSelectAsset(a.id);
+                  }} className="text-sky-800 hover:underline">{a.code}</button></td>
+                  <td className="py-2.5 px-4 text-slate-800">{a.name}<span className="mt-0.5 block text-xs text-slate-600">{a.data_source === "SIMULATOR" ? "Simulated" : "Hardware"}</span></td>
+                  {technical && <td className="py-2.5 px-4 font-mono text-slate-600">
                     {a.beacon_id ?? '—'} {a.battery_pct !== undefined ? `· ${a.battery_pct}%` : ''}
-                  </td>
+                  </td>}
                   <td className="py-2.5 px-4 text-slate-800">{a.zone_name ?? a.current_zone_id}</td>
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                  {technical && <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
                     {a.positioning_mode === 'BLE_RSSI_ZONE'
                       ? `Zone (±${a.position_uncertainty_m}m)`
                       : a.est_x !== null && a.est_y !== null
                         ? `${a.est_x.toFixed(1)}, ${a.est_y.toFixed(1)}`
                         : '—'}
-                  </td>
+                  </td>}
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
                     {(a.location_confidence * 100).toFixed(0)}%
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                  {technical && <><td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                     {a.speed_mps.toFixed(2)} m/s
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">{a.dwell_seconds}s</td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">{a.dwell_seconds}s</td></>}
                   <td className="py-2.5 px-4">
                     <span
                       className={`font-medium ${
@@ -247,11 +277,17 @@ export const LiveTrackingView: React.FC<{
                       {a.movement_state}
                     </span>
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                     {new Date(a.last_seen).toLocaleTimeString()}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <button type="button" onClick={(event) => { event.stopPropagation(); onShowOnMap(a); }}
+                      aria-label={'Show ' + a.code + ' on map'}
+                      className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-50">Show on map</button>
                   </td>
                 </tr>
               ))}
+              {filtered.length === 0 && <tr><td colSpan={technical ? 11 : 7} className="px-4 py-6 text-sm text-slate-600">No matching assets.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -265,10 +301,12 @@ export const InventoryAnalyticsView: React.FC<{
   inventoryByZone: Array<{ zone_name: string; item_count: number; misplaced_count: number }>;
   skus: Array<{ id: string; sku_code: string; name: string }>;
   bins: StorageBin[];
+  initialStatus: string;
   onRefresh: () => void;
-}> = ({ inventory, inventoryByZone, skus, bins, onRefresh }) => {
+}> = ({ inventory, inventoryByZone, skus, bins, initialStatus, onRefresh }) => {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
+  useEffect(() => setStatusFilter(initialStatus), [initialStatus]);
   const [newEpc, setNewEpc] = useState('');
   const [newSkuId, setNewSkuId] = useState(skus[0]?.id ?? 'SKU-101');
   const [newBinId, setNewBinId] = useState(bins[0]?.id ?? 'BIN-A1-01');
@@ -301,27 +339,15 @@ export const InventoryAnalyticsView: React.FC<{
 
   return (
     <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-lg p-4">
-        <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">Inventory Distribution by Zone</h3>
-        <div className="h-52">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-              <Tooltip />
-              <Bar dataKey="item_count" name="Observed Items" fill="#0284c7" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
 
-      {/* Register RFID Item Form */}
-      <form onSubmit={handleRegister} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
+
+      <details className="rounded-xl border border-slate-200 bg-white">
+      <summary className="px-4 py-3 text-sm font-semibold text-sky-800">Register RFID tag</summary>
+      <form onSubmit={handleRegister} className="border-t border-slate-200 p-4 flex flex-wrap items-end gap-3">
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">EPC-96 Hex Identifier</label>
+          <label htmlFor="inventory-epc" className="block text-xs font-medium text-slate-700 mb-1">EPC-96 Hex Identifier</label>
           <input
+            id="inventory-epc"
             required
             placeholder="3034257BF468D48000000099"
             value={newEpc}
@@ -330,8 +356,9 @@ export const InventoryAnalyticsView: React.FC<{
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">SKU</label>
+          <label htmlFor="inventory-sku" className="block text-xs font-medium text-slate-700 mb-1">SKU</label>
           <select
+            id="inventory-sku"
             value={newSkuId}
             onChange={(e) => setNewSkuId(e.target.value)}
             className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
@@ -344,8 +371,9 @@ export const InventoryAnalyticsView: React.FC<{
           </select>
         </div>
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">Expected Storage Bin</label>
+          <label htmlFor="inventory-bin" className="block text-xs font-medium text-slate-700 mb-1">Expected Storage Bin</label>
           <select
+            id="inventory-bin"
             value={newBinId}
             onChange={(e) => setNewBinId(e.target.value)}
             className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
@@ -359,13 +387,14 @@ export const InventoryAnalyticsView: React.FC<{
         </div>
         <button
           type="submit"
-          className="px-3.5 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md hover:bg-slate-800 inline-flex items-center gap-1.5"
+          className="px-3.5 py-1.5 bg-sky-600 text-white text-xs font-medium rounded-lg hover:bg-sky-700 inline-flex items-center gap-1.5"
         >
           <PackagePlus className="w-3.5 h-3.5" />
           <span>Register EPC</span>
         </button>
         {regMsg && <span className="text-xs text-emerald-700 font-medium">{regMsg}</span>}
       </form>
+      </details>
 
       {/* Inventory Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -373,10 +402,11 @@ export const InventoryAnalyticsView: React.FC<{
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              placeholder="Search EPC or SKU..."
+              aria-label="Search inventory by EPC or SKU"
+              placeholder="Search EPC or SKU…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-64"
+              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-64 max-w-full"
             />
           </div>
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md text-xs">
@@ -384,6 +414,7 @@ export const InventoryAnalyticsView: React.FC<{
               <button
                 key={st}
                 type="button"
+                aria-pressed={statusFilter === st}
                 onClick={() => setStatusFilter(st)}
                 className={`px-2.5 py-1 rounded whitespace-nowrap ${
                   statusFilter === st ? 'bg-white text-slate-900 font-medium shadow-xs' : 'text-slate-600'
@@ -443,6 +474,21 @@ export const InventoryAnalyticsView: React.FC<{
               ))}
             </tbody>
           </table>
+        </div>
+      </div>
+      <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">Inventory Distribution by Zone</h3>
+        <div className="h-52">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#eaded4" />
+              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Bar dataKey="item_count" name="Observed Items" fill="#0284c7" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
       </div>
     </div>

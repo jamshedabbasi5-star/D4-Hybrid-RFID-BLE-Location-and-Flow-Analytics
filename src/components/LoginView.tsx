@@ -15,8 +15,8 @@ const DEMO_ACCOUNTS = [
 ];
 
 export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
-  const [email, setEmail] = useState('admin@aetherflow.io');
-  const [password, setPassword] = useState('DemoPass2026!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -39,18 +39,21 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-gradient-to-br from-sky-50 to-slate-100 flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 shadow-xl">
         <div className="flex items-center gap-2 text-sky-700 mb-2">
           <Radio className="w-4 h-4" />
           <span className="font-display font-semibold text-xs tracking-wide uppercase">Hybrid RFID/BLE</span>
         </div>
-        <h1 className="font-display text-xl font-bold text-slate-900 mb-6">Operator Sign In</h1>
+        <h1 className="font-display text-2xl font-extrabold tracking-tight text-slate-900 mb-2">Sign in to Warehouse Analytics</h1>
+        <p className="mb-6 text-sm text-slate-600">Use your workspace account or select a demo role.</p>
 
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Email</label>
+            <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 mb-1.5">Email</label>
             <input
+              id="login-email"
+              autoComplete="username"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -60,8 +63,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Password</label>
+            <label htmlFor="login-password" className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
             <input
+              id="login-password"
+              autoComplete="current-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -71,13 +76,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+            <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
           )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+            className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
           >
             <Lock className="w-4 h-4" />
             <span>{loading ? 'Signing in...' : 'Sign In'}</span>

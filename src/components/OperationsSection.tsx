@@ -1,23 +1,41 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../services/api';
-import type { AlertItem, AoaAnchor, Asset, BleGateway, PositioningMode, RfidReader, Warehouse } from '../types/platform';
+import type { AlertItem, AoaAnchor, Asset, BleGateway, PositioningMode, RfidReader, Warehouse, WarehouseZone } from '../types/platform';
 
 export const AlertsCenterView: React.FC<{
   alerts: AlertItem[];
+  selectedAlertId: string | null;
   onRefresh: () => void;
-}> = ({ alerts, onRefresh }) => {
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  onSelectAlert: (alert: AlertItem) => void;
+  onViewMap: (alert: AlertItem) => void;
+  onViewAsset: (alert: AlertItem) => void;
+  hasAsset: (alert: AlertItem) => boolean;
+}> = ({ alerts, selectedAlertId, onRefresh, onSelectAlert, onViewMap, onViewAsset, hasAsset }) => {
+  const [statusFilter, setStatusFilter] = useState('UNRESOLVED');
   const [notesById, setNotesById] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
 
-  const filtered = alerts.filter((a) => statusFilter === 'ALL' || a.status === statusFilter);
+  const filtered = alerts.filter((a) => statusFilter === 'ALL' || a.status === statusFilter ||
+    (statusFilter === 'UNRESOLVED' && !['RESOLVED', 'DISMISSED'].includes(a.status)) ||
+    a.id === selectedAlertId).sort((a, b) => Number(b.id === selectedAlertId) - Number(a.id === selectedAlertId));
 
-  const handleAction = async (alertId: string, action: string) => {
-    await apiFetch(`/alerts/${alertId}/action`, {
-      method: 'POST',
-      body: JSON.stringify({ action, notes: notesById[alertId] || '' }),
-    });
-    onRefresh();
+  const handleAction = async (alert: AlertItem, action: string) => {
+    setPending(alert.id);
+    setFeedback(null);
+    try {
+      await apiFetch('/alerts/' + encodeURIComponent(alert.id) + '/action', {
+        method: 'POST',
+        body: JSON.stringify({ action, notes: notesById[alert.id] ?? alert.operator_notes ?? '' }),
+      });
+      setFeedback({ text: 'Alert updated.' });
+      onRefresh();
+    } catch (error) {
+      setFeedback({ text: error instanceof Error ? error.message : 'Could not update the alert.', error: true });
+    } finally {
+      setPending(null);
+    }
   };
 
   return (
@@ -27,22 +45,24 @@ export const AlertsCenterView: React.FC<{
           <ShieldAlert className="w-4 h-4 text-amber-600" />
           <span className="text-sm font-semibold text-slate-900">Exception & Alert Queue ({filtered.length})</span>
         </div>
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md text-xs">
-          {['ALL', 'OPEN', 'ACKNOWLEDGED', 'INVESTIGATING', 'ESCALATED', 'RESOLVED', 'DISMISSED'].map((st) => (
+        <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
+          {['UNRESOLVED', 'ALL', 'OPEN', 'ACKNOWLEDGED', 'INVESTIGATING', 'ESCALATED', 'RESOLVED', 'DISMISSED'].map((st) => (
             <button
               key={st}
               type="button"
+              aria-pressed={statusFilter === st}
               onClick={() => setStatusFilter(st)}
               className={`px-2.5 py-1 rounded whitespace-nowrap ${
-                statusFilter === st ? 'bg-white text-slate-900 font-medium shadow-xs' : 'text-slate-600'
+                statusFilter === st ? 'bg-sky-100 text-sky-900 font-semibold' : 'text-slate-600'
               }`}
             >
-              {st}
+              {st.charAt(0) + st.slice(1).toLowerCase()}
             </button>
           ))}
         </div>
       </div>
 
+      {feedback && <p role={feedback.error ? 'alert' : 'status'} className={'rounded-lg px-3 py-2 text-sm ' + (feedback.error ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800')}>{feedback.text}</p>}
       <div className="space-y-3">
         {filtered.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
@@ -50,9 +70,9 @@ export const AlertsCenterView: React.FC<{
           </div>
         ) : (
           filtered.map((al) => (
-            <div key={al.id} className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div key={al.id} className={'bg-white border rounded-xl p-4 space-y-3 ' + (selectedAlertId === al.id ? 'border-sky-400 ring-1 ring-sky-200' : 'border-slate-200')}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span
                     className={`font-bold ${
                       al.severity === 'CRITICAL'
@@ -65,6 +85,7 @@ export const AlertsCenterView: React.FC<{
                     {al.severity}
                   </span>
                   <span className="font-semibold text-slate-900">{al.category.replace(/_/g, ' ')}</span>
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{al.is_simulated ? 'Simulation' : 'Hardware'}</span>
                   <span className="text-slate-500 font-mono">
                     {al.id} · {al.location_label}
                   </span>
@@ -73,6 +94,12 @@ export const AlertsCenterView: React.FC<{
                   Status: <strong className="text-slate-800">{al.status}</strong> ·{' '}
                   {new Date(al.detected_at).toLocaleString()}
                 </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-xs font-semibold text-sky-800">
+                {selectedAlertId !== al.id && <button type="button" onClick={() => onSelectAlert(al)} className="rounded-lg border border-slate-200 px-2.5 py-1.5 hover:bg-slate-50">Select alert</button>}
+                {al.zone_id && <button type="button" onClick={() => onViewMap(al)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5">View on map</button>}
+                {hasAsset(al) && <button type="button" onClick={() => onViewAsset(al)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5">View asset</button>}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
@@ -88,6 +115,7 @@ export const AlertsCenterView: React.FC<{
 
               <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                 <input
+                  aria-label={'Investigation notes for ' + al.id}
                   placeholder="Operator investigation notes..."
                   value={notesById[al.id] ?? al.operator_notes ?? ''}
                   onChange={(e) => setNotesById({ ...notesById, [al.id]: e.target.value })}
@@ -98,10 +126,11 @@ export const AlertsCenterView: React.FC<{
                     <button
                       key={act}
                       type="button"
-                      onClick={() => handleAction(al.id, act)}
+                      disabled={pending !== null}
+                      onClick={() => handleAction(al, act)}
                       className={`px-2.5 py-1.5 rounded font-medium border transition-colors whitespace-nowrap ${
-                        act === 'RESOLVE'
-                          ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                        (al.status === 'OPEN' ? act === 'ACKNOWLEDGE' : al.status === 'INVESTIGATING' && act === 'RESOLVE')
+                          ? 'bg-sky-600 text-white border-sky-600 hover:bg-sky-700'
                           : act === 'ESCALATE'
                             ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
                             : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -122,23 +151,28 @@ export const AlertsCenterView: React.FC<{
 
 export const DevicesAndRegistryView: React.FC<{
   warehouse: Warehouse;
+  zones: WarehouseZone[];
   readers: RfidReader[];
   gateways: BleGateway[];
   anchors: AoaAnchor[];
   beacons: Array<{ id: string; mac_address: string; asset_id: string | null; adv_interval_ms: number; battery_pct: number; last_rssi: number | null; status: string }>;
   assets: Asset[];
   onRefresh: () => void;
-}> = ({ warehouse, readers, gateways, anchors, beacons, assets, onRefresh }) => {
+}> = ({ warehouse, zones, readers, gateways, anchors, beacons, assets, onRefresh }) => {
   const [subTab, setSubTab] = useState<'rfid' | 'ble' | 'aoa' | 'identity'>('rfid');
   const [mappings, setMappings] = useState<
     Array<{ id: string; epc: string; asset_code: string; sku_code: string; confidence: number; status: string; evidence_json: string; updated_at: string }>
   >([]);
   const [msg, setMsg] = useState('');
+  const [registerError, setRegisterError] = useState('');
+  const [registering, setRegistering] = useState(false);
 
   const [rdrName, setRdrName] = useState('');
   const [rdrIp, setRdrIp] = useState('10.24.10.25');
   const [gwName, setGwName] = useState('');
   const [gwMac, setGwMac] = useState('CC:1B:E0:E2:10:99');
+  const [readerZone, setReaderZone] = useState('');
+  const [gatewayZone, setGatewayZone] = useState('');
 
   const loadMappings = () => {
     apiFetch<{ mappings: typeof mappings }>('/identity-mappings')
@@ -159,28 +193,29 @@ export const DevicesAndRegistryView: React.FC<{
     onRefresh();
   };
 
-  const handleRegisterReader = async (e: React.FormEvent) => {
+  const registerDevice = async (e: React.FormEvent, kind: 'reader' | 'gateway') => {
     e.preventDefault();
-    if (!rdrName) return;
-    await apiFetch('/rfid/readers', {
-      method: 'POST',
-      body: JSON.stringify({ name: rdrName, ip_address: rdrIp, zone_id: 'Z-BAYA' }),
-    });
-    setRdrName('');
-    setMsg('RFID Reader registered.');
-    onRefresh();
-  };
-
-  const handleRegisterGateway = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!gwName) return;
-    await apiFetch('/ble/gateways', {
-      method: 'POST',
-      body: JSON.stringify({ name: gwName, mac_address: gwMac, zone_id: 'Z-AISLE' }),
-    });
-    setGwName('');
-    setMsg('BLE Gateway registered.');
-    onRefresh();
+    const isReader = kind === 'reader';
+    const name = (isReader ? rdrName : gwName).trim();
+    const zoneId = isReader ? readerZone : gatewayZone;
+    if (!name || !zoneId || registering) return;
+    setRegistering(true);
+    setRegisterError('');
+    setMsg('');
+    try {
+      await apiFetch(isReader ? '/rfid/readers' : '/ble/gateways', {
+        method: 'POST',
+        body: JSON.stringify(isReader ? { name, ip_address: rdrIp, zone_id: zoneId } : { name, mac_address: gwMac, zone_id: zoneId }),
+      });
+      if (isReader) setRdrName('');
+      else setGwName('');
+      setMsg(isReader ? 'RFID reader registered.' : 'BLE gateway registered.');
+      onRefresh();
+    } catch (error) {
+      setRegisterError(error instanceof Error ? error.message : 'Could not register the device.');
+    } finally {
+      setRegistering(false);
+    }
   };
 
   const handlePairBeacon = async (beaconId: string, assetId: string) => {
@@ -200,10 +235,20 @@ export const DevicesAndRegistryView: React.FC<{
     onRefresh();
   };
 
+  const zoneField = (value: string, update: (id: string) => void) => (
+    <label className="grid gap-1 text-xs font-medium text-slate-700">
+      Zone
+      <select required value={value} onChange={(event) => update(event.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
+        <option value="">Select zone</option>
+        {zones.map((zone) => <option key={zone.id} value={zone.id}>{zone.name}</option>)}
+      </select>
+    </label>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-lg text-xs">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
           {[
             ['rfid', 'UHF RFID Readers'],
             ['ble', 'BLE Gateways & Beacons'],
@@ -213,24 +258,28 @@ export const DevicesAndRegistryView: React.FC<{
             <button
               key={key}
               type="button"
+              aria-pressed={subTab === key}
               onClick={() => setSubTab(key as typeof subTab)}
               className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${
-                subTab === key ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                subTab === key ? 'bg-sky-100 text-sky-900' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {label}
             </button>
           ))}
         </div>
-        {msg && <span className="text-xs text-emerald-700 font-medium">{msg}</span>}
+        {msg && <span role="status" className="text-xs text-emerald-700 font-medium">{msg}</span>}
       </div>
+      {registerError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{registerError}</p>}
 
       {subTab === 'rfid' && (
         <div className="space-y-4">
-          <form onSubmit={handleRegisterReader} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
+          <form onSubmit={(event) => registerDevice(event, 'reader')} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Reader Name</label>
+              <label htmlFor="reader-name" className="block text-xs font-medium text-slate-700 mb-1">Reader Name</label>
               <input
+                id="reader-name"
+                required
                 placeholder="Impinj R700 · Bay C"
                 value={rdrName}
                 onChange={(e) => setRdrName(e.target.value)}
@@ -238,14 +287,16 @@ export const DevicesAndRegistryView: React.FC<{
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">LLRP IP Address</label>
+              <label htmlFor="reader-ip" className="block text-xs font-medium text-slate-700 mb-1">LLRP IP Address</label>
               <input
+                id="reader-ip"
                 value={rdrIp}
                 onChange={(e) => setRdrIp(e.target.value)}
                 className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md w-40"
               />
             </div>
-            <button type="submit" className="px-3.5 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md">
+            {zoneField(readerZone, setReaderZone)}
+            <button type="submit" disabled={registering} className="px-3.5 py-1.5 bg-sky-600 text-white text-xs font-medium rounded-lg disabled:opacity-50">
               Register UHF Reader
             </button>
           </form>
@@ -271,6 +322,7 @@ export const DevicesAndRegistryView: React.FC<{
                     </td>
                     <td className="py-2.5 px-4 font-mono text-slate-700">
                       {r.protocol} · {r.ip_address}:{r.port}
+                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">{r.protocol.startsWith("SIMULATED") ? "Simulation" : "Hardware"}</span>
                     </td>
                     <td className="py-2.5 px-4">
                       <span className={r.status === 'ONLINE' ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
@@ -290,10 +342,12 @@ export const DevicesAndRegistryView: React.FC<{
 
       {subTab === 'ble' && (
         <div className="space-y-6">
-          <form onSubmit={handleRegisterGateway} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
+          <form onSubmit={(event) => registerDevice(event, 'gateway')} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Gateway Name</label>
+              <label htmlFor="gateway-name" className="block text-xs font-medium text-slate-700 mb-1">Gateway Name</label>
               <input
+                id="gateway-name"
+                required
                 placeholder="Rigado Cascade · Receiving"
                 value={gwName}
                 onChange={(e) => setGwName(e.target.value)}
@@ -301,14 +355,16 @@ export const DevicesAndRegistryView: React.FC<{
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">MAC Address</label>
+              <label htmlFor="gateway-mac" className="block text-xs font-medium text-slate-700 mb-1">MAC Address</label>
               <input
+                id="gateway-mac"
                 value={gwMac}
                 onChange={(e) => setGwMac(e.target.value)}
                 className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md w-44"
               />
             </div>
-            <button type="submit" className="px-3.5 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md">
+            {zoneField(gatewayZone, setGatewayZone)}
+            <button type="submit" disabled={registering} className="px-3.5 py-1.5 bg-sky-600 text-white text-xs font-medium rounded-lg disabled:opacity-50">
               Register BLE Gateway
             </button>
           </form>

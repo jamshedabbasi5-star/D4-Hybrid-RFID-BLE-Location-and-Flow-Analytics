@@ -26,6 +26,7 @@ interface WarehouseLeafletMapProps {
   alerts: AlertItem[];
   congestionMap?: Record<string, number>;
   selectedAssetId: string | null;
+  focusZoneId?: string | null;
   onSelectAsset: (assetId: string) => void;
   onWarehouseUpdated?: () => void;
   compact?: boolean;
@@ -43,6 +44,7 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
   alerts,
   congestionMap = {},
   selectedAssetId,
+  focusZoneId,
   onSelectAsset,
   onWarehouseUpdated,
   compact = false,
@@ -64,6 +66,9 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showAlerts, setShowAlerts] = useState(true);
   const [filterZoneId, setFilterZoneId] = useState<string>('ALL');
+  const focusZone = zones.find((zone) => zone.id === focusZoneId);
+  const focusedAsset = assets.find((asset) => asset.id === selectedAssetId);
+  const viewportTarget = useRef<string | null>(null);
   const [assetTrail, setAssetTrail] = useState<Array<{ x: number; y: number }>>([]);
   const [showConfigModal, setShowConfigModal] = useState(false);
 
@@ -133,6 +138,7 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
 
     return () => {
       map.remove();
+      viewportTarget.current = null;
       mapRef.current = null;
       layersRef.current = null;
     };
@@ -299,7 +305,7 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
     // 6. Live BLE Assets
     for (const a of assets) {
       if (a.est_x === null || a.est_y === null) continue;
-      if (filterZoneId !== 'ALL' && a.current_zone_id !== filterZoneId) continue;
+      if (filterZoneId !== 'ALL' && a.current_zone_id !== filterZoneId && a.id !== selectedAssetId) continue;
 
       const isSelected = a.id === selectedAssetId;
       const isAlert = a.movement_state === 'DWELL_ANOMALY' || a.movement_state === 'SIGNAL_LOST';
@@ -319,20 +325,24 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
       const marker = L.marker(toLatLng(a.est_x, a.est_y), {
         icon: L.divIcon({
           className: '',
-          iconSize: [78, 28],
+          iconSize: isSelected ? [78, 28] : [24, 24],
           iconAnchor: [12, 12],
           html: `<div style="display:flex;align-items:center;gap:4px;cursor:pointer;">
             <div style="width:20px;height:20px;border-radius:99px;background:${color};border:${
             isSelected ? '3px solid #0f172a' : '2px solid #ffffff'
           };box-shadow:0 2px 6px rgba(15,23,42,0.35);"></div>
-            <span style="background:#0f172a;color:#fff;font-family:JetBrains Mono,monospace;font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;white-space:nowrap;">${
-              a.code
-            }</span>
+            ${isSelected ? '<span class="warehouse-selected-label"></span>' : ''}
           </div>`,
         }),
       });
 
       marker.on('click', () => onSelectAsset(a.id));
+      marker.on('add', () => {
+        const element = marker.getElement();
+        element?.setAttribute('aria-label', a.code + ' · ' + a.name);
+        const label = element?.querySelector('.warehouse-selected-label');
+        if (label) label.textContent = a.code;
+      });
       marker.bindTooltip(
         `<strong>${a.code} · ${a.name}</strong><br/>Zone: ${a.zone_name ?? a.current_zone_id}<br/>State: ${
           a.movement_state
@@ -406,6 +416,30 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
       { padding: [16, 16] }
     );
   };
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (focusZone) {
+      const target = 'zone:' + focusZone.id;
+      if (viewportTarget.current === target) return;
+      viewportTarget.current = target;
+      setFilterZoneId(focusZone.id);
+      map.fitBounds([
+        [warehouse.height_m - focusZone.y_min, focusZone.x_min],
+        [warehouse.height_m - focusZone.y_max, focusZone.x_max],
+      ], { padding: [36, 36], maxZoom: 4 });
+    } else if (focusedAsset && focusedAsset.est_x !== null && focusedAsset.est_y !== null) {
+      const target = 'asset:' + focusedAsset.id;
+      if (viewportTarget.current === target) return;
+      viewportTarget.current = target;
+      setFilterZoneId('ALL');
+      if (!compact) map.setView([warehouse.height_m - focusedAsset.est_y, focusedAsset.est_x], Math.max(map.getZoom(), 3));
+    } else {
+      viewportTarget.current = null;
+      setFilterZoneId('ALL');
+    }
+  }, [compact, focusZone, focusedAsset, warehouse.height_m, warehouse.width_m]);
 
   const handleSaveWarehouseConfig = async (e: React.FormEvent) => {
     e.preventDefault();
