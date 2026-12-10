@@ -9,7 +9,7 @@ export function warehouseOverviewCamera(bounds: THREE.Box3) {
   const center = bounds.getCenter(new THREE.Vector3());
   const size = bounds.getSize(new THREE.Vector3());
   const camera = new THREE.OrthographicCamera();
-  camera.position.copy(center).add(new THREE.Vector3(-0.14, 0.9, 1.12).multiplyScalar(Math.max(size.x, size.y, size.z)));
+  camera.position.copy(center).add(new THREE.Vector3(0, 1.24, 0.65).multiplyScalar(Math.max(size.x, size.y, size.z)));
   camera.lookAt(center);
   return { center, camera };
 }

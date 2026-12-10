@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assetPoint, warehousePoint } from '../../src/components/warehouseMapGeometry.ts';
+import { assetPoint, recordedRoute, warehousePoint } from '../../src/components/warehouseMapGeometry.ts';
 
 const hall = { width_m: 48, height_m: 28 };
 
@@ -8,6 +8,14 @@ test('warehouse coordinates center the floor and preserve left/right and front/b
   assert.deepEqual(warehousePoint(0, 0, hall), [-24, -14]);
   assert.deepEqual(warehousePoint(48, 28, hall), [24, 14]);
   assert.deepEqual(warehousePoint(24, 14, hall), [0, 0]);
+});
+
+test('the route uses recorded points in time order and breaks at invalid observations', () => {
+  const route = recordedRoute([
+    { x: 10, y: 14 }, { x: 9, y: 14 }, { x: -1, y: 14 },
+    { x: 6, y: 14 }, { x: 6, y: 14 }, { x: 3, y: 14 },
+  ], hall);
+  assert.deepEqual(route, [[[-21, 0], [-18, 0]], [[-15, 0], [-14, 0]]]);
 });
 
 test('asset markers include boundary readings and reject missing, invalid, and out-of-floor coordinates', () => {

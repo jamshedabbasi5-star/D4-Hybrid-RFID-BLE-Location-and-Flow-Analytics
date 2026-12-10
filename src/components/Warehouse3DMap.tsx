@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MapPin, ShoppingCart } from 'lucide-react';
+import { apiFetch } from '../services/api';
 import type { Asset, Rack, Warehouse, WarehouseZone } from '../types/platform';
-import { assetPoint, warehousePoint } from './warehouseMapGeometry';
+import { assetPoint, recordedRoute, warehousePoint } from './warehouseMapGeometry';
 import { makeCartModels, makeWarehouseScene, warehouseFrustum, warehouseOverviewCamera } from './warehouseScene';
 
 interface Props {
@@ -31,6 +33,7 @@ interface SceneView {
   camera: THREE.OrthographicCamera;
   controls: OrbitControls;
   markers: THREE.Group;
+  route: THREE.Group;
   createCart: ReturnType<typeof makeCartModels>['create'];
   updateShadows: () => void;
   draw: () => void;
@@ -43,7 +46,9 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
   const select = useRef(onSelectAsset);
   const selectedLabel = useRef<HTMLSpanElement>(null);
   const zoneLabels = useRef<HTMLDivElement>(null);
+  const rulers = useRef<SVGSVGElement>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [history, setHistory] = useState<{ id: string; positions: Array<{ x: number; y: number }>; error?: boolean } | null>(null);
   const { width_m, height_m } = warehouse;
   // The API can refresh unchanged arrays while an operator is rotating the map.
   const layoutKey = JSON.stringify({ zones, racks });
@@ -51,6 +56,28 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
   const selected = assets.find((asset) => asset.id === assetId);
   const focusedZone = layout.zones.find((zone) => zone.id === zoneId);
   useEffect(() => { select.current = onSelectAsset; }, [onSelectAsset]);
+
+  useEffect(() => {
+    if (!assetId || unavailable) return;
+    const controller = new AbortController();
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const result = await apiFetch<{ positions: Array<{ x: number; y: number }> }>('/assets/' + encodeURIComponent(assetId) + '/history', { signal: controller.signal });
+        if (!controller.signal.aborted) setHistory({ id: assetId, positions: result.positions });
+      } catch {
+        if (!controller.signal.aborted) setHistory((previous) => previous?.id === assetId
+          ? { ...previous, error: true } : { id: assetId, positions: [], error: true });
+      } finally {
+        pending = false;
+      }
+    };
+    void load();
+    const timer = window.setInterval(load, 10000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [assetId, unavailable]);
 
   useEffect(() => {
     const element = host.current;
@@ -90,7 +117,8 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     sun.shadow.mapSize.set(1536, 1536);
     scene.add(sun);
     const markers = new THREE.Group();
-    scene.add(markers);
+    const route = new THREE.Group();
+    scene.add(markers, route);
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 2000);
     const canvas = renderer.domElement;
     canvas.tabIndex = 0;
@@ -105,6 +133,26 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     controls.maxZoom = 5;
     controls.listenToKeyEvents(canvas);
     const projected = new THREE.Vector3();
+    const measure = (index: number, start: THREE.Vector3, end: THREE.Vector3) => {
+      const group = rulers.current?.children[index];
+      const line = group?.querySelector('line');
+      const text = group?.querySelector('text');
+      if (!line || !text) return;
+      const screen = (point: THREE.Vector3) => {
+        point.project(camera);
+        return [(point.x + 1) * element.clientWidth / 2, (1 - point.y) * element.clientHeight / 2];
+      };
+      const [x1, y1] = screen(start);
+      const [x2, y2] = screen(end);
+      line.setAttribute('x1', String(x1));
+      line.setAttribute('y1', String(y1));
+      line.setAttribute('x2', String(x2));
+      line.setAttribute('y2', String(y2));
+      let angle = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+      if (angle > 90) angle -= 180;
+      if (angle < -90) angle += 180;
+      text.setAttribute('transform', 'translate(' + (x1 + x2) / 2 + ' ' + (y1 + y2) / 2 + ') rotate(' + angle + ')');
+    };
     const placeLabel = (label: HTMLElement, point: THREE.Vector3) => {
       projected.copy(point).project(camera);
       label.hidden = Math.abs(projected.x) > 0.93 || Math.abs(projected.y) > 0.9;
@@ -113,6 +161,10 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     };
     const draw = () => {
       renderer.render(scene, camera);
+      const left = -width_m / 2;
+      const back = -height_m / 2;
+      measure(0, new THREE.Vector3(left, 0, back - 1.2), new THREE.Vector3(-left, 0, back - 1.2));
+      measure(1, new THREE.Vector3(left - 1.2, 0, back), new THREE.Vector3(left - 1.2, 0, -back));
       const marker = markers.children.find((child) => child.userData.selected);
       const label = selectedLabel.current;
       if (label) {
@@ -128,11 +180,12 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
         placeLabel(child, new THREE.Vector3(x, levels > 0 ? Math.min(levels, 12) * 1.03 + 0.1 : 0.22, z));
       });
     };
-    const { center, camera: heroCamera } = warehouseOverviewCamera(bounds);
+    const paddedBounds = bounds.clone().expandByVector(new THREE.Vector3(1.4, 0, 1.4));
+    const { center, camera: heroCamera } = warehouseOverviewCamera(paddedBounds);
     const frame = () => {
       const width = Math.max(element.clientWidth, 1);
       const height = Math.max(element.clientHeight, 1);
-      const { halfWidth, halfHeight } = warehouseFrustum(heroCamera, bounds, width / height);
+      const { halfWidth, halfHeight } = warehouseFrustum(heroCamera, paddedBounds, width / height);
       camera.left = -halfWidth;
       camera.right = halfWidth;
       camera.top = halfHeight;
@@ -152,7 +205,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       controls.update();
       draw();
     };
-    view.current = { camera, controls, markers, draw, fit, createCart: carts.create,
+    view.current = { camera, controls, markers, route, draw, fit, createCart: carts.create,
       updateShadows: () => { renderer.shadowMap.needsUpdate = true; } };
     controls.addEventListener('change', draw);
     fit();
@@ -213,6 +266,38 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     return () => { current.markers.clear(); };
   }, [assetId, assets, height_m, layout, unavailable, width_m]);
 
+  const routeSegments = useMemo(() => recordedRoute(history?.id === assetId ? history.positions : [], { width_m, height_m }),
+    [assetId, height_m, history, width_m]);
+  useEffect(() => {
+    const current = view.current;
+    if (!current || !routeSegments.length) return;
+    const geometry = new THREE.CircleGeometry(0.085, 12).rotateX(-Math.PI / 2);
+    const material = new THREE.MeshBasicMaterial({ color: '#e95612' });
+    const dots: THREE.Vector3[] = [];
+    for (const segment of routeSegments) {
+      const curve = new THREE.CurvePath<THREE.Vector3>();
+      for (let i = 1; i < segment.length; i++) {
+        const [x1, z1] = segment[i - 1];
+        const [x2, z2] = segment[i];
+        curve.add(new THREE.LineCurve3(new THREE.Vector3(x1, 0.066, z1), new THREE.Vector3(x2, 0.066, z2)));
+      }
+      const intervals = Math.min(360, Math.max(1, Math.ceil(curve.getLength() / 0.29)));
+      for (let i = 0; i <= intervals; i++) dots.push(curve.getPoint(i / intervals));
+    }
+    const dotted = new THREE.InstancedMesh(geometry, material, dots.length);
+    const matrix = new THREE.Matrix4();
+    dots.forEach((point, index) => dotted.setMatrixAt(index, matrix.makeTranslation(point.x, point.y, point.z)));
+    current.route.add(dotted);
+    current.draw();
+    return () => {
+      current.route.remove(dotted);
+      dotted.dispose();
+      geometry.dispose();
+      material.dispose();
+      if (view.current === current) current.draw();
+    };
+  }, [layout, routeSegments, unavailable]);
+
   useEffect(() => {
     const current = view.current;
     if (!current || !focusedZone) return;
@@ -245,20 +330,51 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
           <button type="button" onClick={() => view.current?.fit()} className="rounded-lg border border-slate-200 px-3 py-1.5 font-semibold hover:bg-slate-50">Fit warehouse</button>
         </div>
       </div>
-      <div ref={host} className="relative h-[420px] overflow-hidden sm:h-[540px]">
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_216px]">
+      <div ref={host} className="relative h-[390px] min-w-0 overflow-hidden sm:h-[550px]">
+        <svg ref={rulers} aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-hidden">
+          {[width_m, height_m].map((length, index) => <g key={index}>
+            <line stroke="#796c60" strokeWidth="0.9" />
+            <text dy="-4" textAnchor="middle" className="fill-slate-900 text-[11px] font-bold" stroke="#ede6de" strokeWidth="3" paintOrder="stroke">{length} m</text>
+          </g>)}
+        </svg>
         <div ref={zoneLabels} aria-hidden="true" className="pointer-events-none absolute inset-0">
           {layout.zones.map((zone) => <span key={zone.id} hidden className={'absolute -translate-x-1/2 whitespace-nowrap rounded-lg border bg-white/95 px-2 py-0.5 text-[11px] font-bold shadow-sm ' + (zone.id === zoneId ? 'border-sky-600 text-sky-800' : 'border-slate-300')}>{ZONE_LABELS[zone.code] ?? zone.code}</span>)}
         </div>
         <span ref={selectedLabel} hidden aria-hidden="true" className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded bg-sky-700 px-2 py-1 text-xs font-bold text-white">{selected?.code}</span>
       </div>
-      {selected && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-200 p-3 text-sm">
-        <strong>{selected.code} · {selected.name}</strong>
-        <span>{selected.zone_name ?? zones.find((zone) => zone.id === selected.current_zone_id)?.name ?? 'Zone unknown'}</span>
-        <span>{selected.data_source === 'SIMULATOR' ? 'Simulated' : 'Hardware'} · {Math.round(selected.location_confidence * 100)}% confidence</span>
-        <span>Last seen {selected.last_seen ? new Date(selected.last_seen).toLocaleTimeString() : '—'}</span>
-        {!assetPoint(selected, warehouse) && <span>Position unavailable</span>}
-        <button type="button" onClick={() => onDetails(selected.id)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-semibold text-sky-800">Asset history</button>
-      </div>}
+      <aside aria-label="Selected asset details" className="space-y-4 border-t border-slate-200 bg-white p-3.5 text-sm lg:border-l lg:border-t-0">
+        {selected ? <>
+          <div className="flex items-center gap-2 rounded-lg bg-sky-600 px-3 py-2.5 font-bold text-white">
+            <ShoppingCart className="size-4" aria-hidden="true" /> {selected.code}
+          </div>
+          <div className="space-y-2">
+            <p className="font-semibold">{selected.name}</p>
+            <dl className="space-y-3">
+              <div>
+                <dt className="mb-1 flex items-center gap-1.5 text-xs text-slate-600"><MapPin className="size-3.5 text-sky-700" aria-hidden="true" /> Current zone</dt>
+                <dd className="rounded-lg bg-slate-100 px-3 py-2 text-center font-semibold">{selected.zone_name ?? zones.find((zone) => zone.id === selected.current_zone_id)?.name ?? 'Zone unknown'}</dd>
+              </div>
+              <div>
+                <dt className="mb-1 text-xs text-slate-600">Location confidence</dt>
+                <dd className="rounded-lg bg-sky-50 px-3 py-2 text-center text-xl font-bold tabular-nums text-sky-800">{Math.round(selected.location_confidence * 100)}%</dd>
+              </div>
+              <div><dt className="text-xs text-slate-600">Data source</dt><dd>{selected.data_source === 'SIMULATOR' ? 'Simulated' : 'Hardware'}</dd></div>
+              <div><dt className="text-xs text-slate-600">Last seen</dt><dd>{selected.last_seen ? new Date(selected.last_seen).toLocaleTimeString() : '—'}</dd></div>
+            </dl>
+          </div>
+          {!assetPoint(selected, warehouse) && <p role="status" className="text-xs text-slate-600">Position unavailable</p>}
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            {routeSegments.length > 0 && <span aria-hidden="true" className="w-6 border-t-[3px] border-dotted border-sky-600" />}
+            {history?.id !== assetId ? 'Loading route…' : history.error ? 'Route update unavailable' : routeSegments.length ? 'Recorded route' : 'No recent route'}
+          </div>
+          <button type="button" onClick={() => onDetails(selected.id)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-semibold text-sky-800">Asset history</button>
+        </> : <>
+          <h2 className="font-display text-sm font-bold">Asset details</h2>
+          <p className="text-slate-600">Select a cart on the map or in the asset picker to see its location and route.</p>
+        </>}
+      </aside>
+      </div>
     </section>
   );
 }
