@@ -17,6 +17,7 @@ import {
   isDeterministicFallbackMode,
   predictAssetTrajectories,
   runHoldoutEvaluation,
+  EvaluationDataError,
   setDeterministicFallbackMode,
 } from './ai/mlEngine.js';
 import { deviceSimulator } from './simulator/deviceSimulator.js';
@@ -772,6 +773,10 @@ apiRouter.post('/models/:id/status', requireAuth, requireRole('Admin', 'Supervis
     res.status(400).json({ error: 'Invalid model status' });
     return;
   }
+  if (status === 'ACTIVE' && db.prepare('SELECT 1 FROM warehouse_model_artifacts WHERE model_id = ?').get(req.params.id)) {
+    res.status(409).json({ error: 'Synthetic candidates need independent warehouse validation before live activation.' });
+    return;
+  }
   db.prepare('UPDATE ai_model_versions SET status = ? WHERE id = ?').run(status, req.params.id);
   writeAuditLog(req.user!.email, req.user!.role, 'MODEL_STATUS_CHANGE', 'AI_MODEL', String(req.params.id), { status });
   res.json({ ok: true });
@@ -785,9 +790,19 @@ apiRouter.post('/models/fallback', requireAuth, requireRole('Admin', 'Supervisor
 });
 
 apiRouter.post('/models/evaluate', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req: AuthedRequest, res) => {
-  const result = runHoldoutEvaluation(req.user!.email);
-  writeAuditLog(req.user!.email, req.user!.role, 'RUN_MODEL_EVALUATION', 'TEST_RUN', result.runId);
-  res.json(result);
+  const warehouseId = req.body?.warehouse_id;
+  if (warehouseId !== undefined && (typeof warehouseId !== 'string' || !warehouseId.trim())) {
+    res.status(400).json({ error: 'warehouse_id must be a nonempty string.' });
+    return;
+  }
+  try {
+    const result = runHoldoutEvaluation(req.user!.email, warehouseId);
+    writeAuditLog(req.user!.email, req.user!.role, 'RUN_MODEL_EVALUATION', 'TEST_RUN', result.runId);
+    res.json(result);
+  } catch (error) {
+    if (!(error instanceof EvaluationDataError)) throw error;
+    res.status(error.status).json({ error: error.message });
+  }
 });
 
 apiRouter.post('/models/test-runs/:id/signoff', requireAuth, requireRole('Admin', 'Supervisor'), (req: AuthedRequest, res) => {

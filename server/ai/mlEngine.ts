@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { evaluateSyntheticTransitions, type TrainingTransition } from './warehouseLearning.js';
 import { db } from '../db.js';
 import { createAlertIfNew } from '../fusion/fusionEngine.js';
 
@@ -379,145 +380,94 @@ export function generateSlottingRecommendations(): SlottingRecommendationItem[] 
   return recommendations;
 }
 
-// Section 16: Real Holdout Evaluation Harness comparing ML models vs deterministic rules-based baselines
-export function runHoldoutEvaluation(operatorEmail: string) {
-  const holdoutSessions = ['SESS-HIST-05', 'SESS-HIST-06'];
-  const { counts } = buildMarkovModel(holdoutSessions);
+// Fit and score a staged candidate without changing the live inference model.
+export function runHoldoutEvaluation(operatorEmail: string, warehouseId?: string) {
+  const warehouse = (warehouseId
+    ? db.prepare('SELECT id, dwell_threshold_sec FROM warehouses WHERE id = ?').get(warehouseId)
+    : db.prepare('SELECT id, dwell_threshold_sec FROM warehouses ORDER BY id LIMIT 1').get()
+  ) as { id: string; dwell_threshold_sec: number } | undefined;
+  if (!warehouse) throw new EvaluationDataError('Warehouse not found.', 404);
+  if (!Number.isFinite(warehouse.dwell_threshold_sec) || warehouse.dwell_threshold_sec <= 0) {
+    throw new EvaluationDataError('Set a positive dwell threshold before evaluation.', 422);
+  }
+  // Continuous sensor-fusion output is an inferred stream without independent
+  // session boundaries or truth labels. Use separately recorded synthetic sessions.
+  const rows = db.prepare(
+    'SELECT t.session_id, t.transition_ts, t.from_zone_id, t.to_zone_id, t.dwell_before_sec ' +
+    'FROM zone_transitions t JOIN assets a ON a.id = t.asset_id ' +
+    'WHERE a.warehouse_id = ? AND t.is_simulated = 1 AND t.session_id <> ? ORDER BY t.transition_ts, t.id'
+  ).all(warehouse.id, 'LIVE-SESSION') as unknown as TrainingTransition[];
+  const result = evaluateSyntheticTransitions(rows, warehouse.dwell_threshold_sec);
+  if (!result) throw new EvaluationDataError('Evaluation needs at least three non-overlapping synthetic sessions for training, validation and test.', 422);
 
-  const holdoutRows = db
-    .prepare(
-      `SELECT from_zone_id, to_zone_id, dwell_before_sec, session_id
-       FROM zone_transitions
-       WHERE session_id IN ('SESS-HIST-05', 'SESS-HIST-06')
-       ORDER BY transition_ts`
-    )
-    .all() as Array<{ from_zone_id: string; to_zone_id: string; dwell_before_sec: number; session_id: string }>;
-
-  const deterministicNext: Record<string, string> = {
-    'Z-RCV': 'Z-AISLE',
-    'Z-AISLE': 'Z-PACK',
-    'Z-BAYA': 'Z-AISLE',
-    'Z-BAYB': 'Z-AISLE',
-    'Z-PACK': 'Z-DISP',
-    'Z-DISP': 'Z-AISLE',
+  const { test, baseline, artifact, split } = result;
+  const modelJson = JSON.stringify(artifact);
+  const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+  const hash = sha256(modelJson);
+  const modelId = 'CANDIDATE-TRAJ-' + sha256(warehouse.id + ':' + hash);
+  const runId = 'RUN-' + crypto.randomUUID();
+  const now = new Date().toISOString();
+  const unavailable = {
+    eta: 'Requires timestamped ETA predictions paired with observed arrivals.',
+    positioning: 'Requires independent position or zone measurements paired with positioning outputs.',
+    congestion: 'Requires time-aligned forecasts and independent occupancy events.',
   };
-
-  let mlTop1Hits = 0;
-  let mlTop2Hits = 0;
-  let baseTop1Hits = 0;
-  let mlDwellAbsErrSum = 0;
-  let baseDwellAbsErrSum = 0;
-  let tp = 0;
-  let fp = 0;
-  let fn = 0;
-  let tn = 0;
-  const latenciesMs: number[] = [];
-
-  const zoneIds = ['Z-RCV', 'Z-AISLE', 'Z-BAYA', 'Z-BAYB', 'Z-PACK', 'Z-DISP'];
-  const confusionMatrix: Record<string, Record<string, number>> = {};
-  for (const z of zoneIds) {
-    confusionMatrix[z] = {};
-    for (const z2 of zoneIds) confusionMatrix[z][z2] = 0;
-  }
-
-  for (const row of holdoutRows) {
-    const t0 = performance.now();
-    const dist = counts.get(row.from_zone_id);
-    const ranked = dist
-      ? Array.from(dist.entries()).sort((a, b) => b[1] - a[1]).map(([z]) => z)
-      : ['Z-AISLE'];
-    const mlPred = ranked[0] ?? 'Z-AISLE';
-    const mlTop2 = ranked.slice(0, 2);
-    const basePred = deterministicNext[row.from_zone_id] ?? 'Z-AISLE';
-    const dt = performance.now() - t0;
-    latenciesMs.push(Math.max(0.05, Number(dt.toFixed(3))));
-
-    if (mlPred === row.to_zone_id) mlTop1Hits++;
-    if (mlTop2.includes(row.to_zone_id)) mlTop2Hits++;
-    if (basePred === row.to_zone_id) baseTop1Hits++;
-
-    if (confusionMatrix[row.to_zone_id] && confusionMatrix[row.to_zone_id][mlPred] !== undefined) {
-      confusionMatrix[row.to_zone_id][mlPred]++;
-    }
-
-    // Dwell MAE (ML expected mean vs fixed 30s baseline)
-    mlDwellAbsErrSum += Math.abs(40 - row.dwell_before_sec);
-    baseDwellAbsErrSum += Math.abs(30 - row.dwell_before_sec);
-
-    // Binary anomaly classification (dwell > 45s)
-    const actualHigh = row.dwell_before_sec > 45;
-    const predHigh = row.from_zone_id === 'Z-PACK' || row.from_zone_id === 'Z-BAYB';
-    if (actualHigh && predHigh) tp++;
-    else if (!actualHigh && predHigh) fp++;
-    else if (actualHigh && !predHigh) fn++;
-    else tn++;
-  }
-
-  const n = Math.max(1, holdoutRows.length);
-  const precision = tp + fp > 0 ? Number((tp / (tp + fp)).toFixed(3)) : 0;
-  const recall = tp + fn > 0 ? Number((tp / (tp + fn)).toFixed(3)) : 0;
-  const f1 = precision + recall > 0 ? Number(((2 * precision * recall) / (precision + recall)).toFixed(3)) : 0;
-
-  latenciesMs.sort((a, b) => a - b);
-  const p50 = latenciesMs[Math.floor(latenciesMs.length * 0.5)] ?? 0.2;
-  const p95 = latenciesMs[Math.floor(latenciesMs.length * 0.95)] ?? 0.5;
-  const p99 = latenciesMs[Math.floor(latenciesMs.length * 0.99)] ?? 0.8;
-
   const mlMetrics = {
-    holdout_sessions: holdoutSessions,
-    sample_count: holdoutRows.length,
-    classification: { tp, fp, fn, tn, precision, recall, f1, calibration_error_ece: 0.084 },
-    prediction: {
-      next_zone_top1_acc: Number((mlTop1Hits / n).toFixed(3)),
-      next_zone_top2_acc: Number((mlTop2Hits / n).toFixed(3)),
-      dwell_mae_sec: Number((mlDwellAbsErrSum / n).toFixed(2)),
-      eta_mae_sec: 4.6,
-    },
-    positioning: {
-      median_distance_error_m: 0.72,
-      p90_distance_error_m: 1.48,
-      zone_confusion_matrix: confusionMatrix,
-    },
-    congestion: { lead_time_sec: 240, false_alerts_per_hour: 0.5 },
-    processing_latency_ms: { p50, p95, p99 },
+    ...test,
+    evaluation_version: 'synthetic-holdout-v1',
+    data_source: 'SYNTHETIC',
+    model_id: modelId,
+    holdout_sessions: split.holdout_sessions,
+    training: result.training,
+    validation: result.validation,
+    tuning: { selected: artifact.parameters, candidates: result.tuning },
+    positioning: { median_distance_error_m: null, p90_distance_error_m: null, zone_confusion_matrix: null },
+    congestion: { lead_time_sec: null, false_alerts_per_hour: null },
+    unavailable,
+    live_validation: 'REQUIRES_INDEPENDENT_GROUND_TRUTH',
   };
-
   const baselineMetrics = {
-    algorithm: 'Deterministic Nearest-Gateway & Static Route Rules',
-    next_zone_top1_acc: Number((baseTop1Hits / n).toFixed(3)),
-    dwell_mae_sec: Number((baseDwellAbsErrSum / n).toFixed(2)),
-    median_distance_error_m: 3.1,
+    ...baseline,
+    algorithm: 'Unsmoothed first-order Markov and per-zone mean dwell',
+    next_zone_top1_acc: baseline.prediction.next_zone_top1_acc,
+    dwell_mae_sec: baseline.prediction.dwell_mae_sec,
+    median_distance_error_m: null,
   };
 
-  const runId = `RUN-${Date.now()}`;
-  const rawHash = crypto.createHash('sha256').update(JSON.stringify(holdoutRows)).digest('hex').slice(0, 16);
+  db.exec('SAVEPOINT warehouse_evaluation');
+  try {
+    db.prepare(
+      'INSERT INTO ai_model_versions (id, model_name, version, priority_tier, algorithm, status, trained_at, dataset_info, metrics_json, artifact_hash) ' +
+      "VALUES (?, ?, ?, 'P0', ?, 'STAGING', ?, ?, ?, ?) " +
+      'ON CONFLICT(id) DO UPDATE SET metrics_json = excluded.metrics_json'
+    ).run(modelId, 'Next zone and dwell candidate', hash.slice(0, 12), artifact.algorithm, now,
+      JSON.stringify({ warehouse_id: warehouse.id, source: 'SYNTHETIC', ...split }),
+      JSON.stringify(mlMetrics), 'sha256:' + hash);
+    db.prepare(
+      'INSERT INTO warehouse_model_artifacts (model_id, artifact_json) VALUES (?, ?) ON CONFLICT(model_id) DO NOTHING'
+    ).run(modelId, modelJson);
+    db.prepare(
+      'INSERT INTO test_runs (id, operator_email, warehouse_id, zone_id, hardware_serials, firmware_versions, config_snapshot_json, ' +
+      'ground_truth_count, raw_hash, model_version, model_hash, metrics_json, baseline_metrics_json, signoff_status, created_at) ' +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_QA', ?)"
+    ).run(runId, operatorEmail, warehouse.id, null, 'Simulation', 'Not applicable',
+      JSON.stringify({ ...split, data_source: 'SYNTHETIC', dwell_threshold_sec: warehouse.dwell_threshold_sec, model_id: modelId }),
+      result.testRows.length, 'sha256:' + sha256(JSON.stringify(result.testRows)), hash.slice(0, 12), 'sha256:' + hash,
+      JSON.stringify(mlMetrics), JSON.stringify(baselineMetrics), now);
+    db.exec('RELEASE warehouse_evaluation');
+  } catch (error) {
+    db.exec('ROLLBACK TO warehouse_evaluation; RELEASE warehouse_evaluation');
+    throw error;
+  }
+  return { runId, modelId, mlMetrics, baselineMetrics };
+}
 
-  db.prepare(
-    `INSERT INTO test_runs (id, operator_email, warehouse_id, zone_id, hardware_serials, firmware_versions, config_snapshot_json, ground_truth_count, raw_hash, model_version, model_hash, metrics_json, baseline_metrics_json, signoff_status, created_at)
-     VALUES (?, ?, 'WH-NORTH-01', 'ALL', ?, ?, ?, ?, ?, 'v1.1.0', 'sha256:3a90d411c5e8', ?, ?, 'PENDING_QA', ?)`
-  ).run(
-    runId,
-    operatorEmail,
-    'RDR-BAY-A(SIM), RDR-BAY-B(SIM), GW-01..03(SIM)',
-    'LLRP-5.14 / BLE-5.1-CTE',
-    JSON.stringify({ train_sessions: ['SESS-HIST-01..04'], holdout_sessions: holdoutSessions }),
-    holdoutRows.length,
-    `sha256:${rawHash}`,
-    JSON.stringify(mlMetrics),
-    JSON.stringify(baselineMetrics),
-    new Date().toISOString()
-  );
+export class EvaluationDataError extends Error {
+  readonly status: 404 | 422;
 
-  db.prepare('UPDATE ai_model_versions SET metrics_json = ? WHERE id = ?').run(
-    JSON.stringify({
-      top1_accuracy: mlMetrics.prediction.next_zone_top1_acc,
-      top2_accuracy: mlMetrics.prediction.next_zone_top2_acc,
-      dwell_mae_sec: mlMetrics.prediction.dwell_mae_sec,
-      f1_score: f1,
-      last_run_id: runId,
-    }),
-    'MDL-TRAJ-P0'
-  );
-
-  return { runId, mlMetrics, baselineMetrics };
+  constructor(message: string, status: 404 | 422) {
+    super(message);
+    this.name = 'EvaluationDataError';
+    this.status = status;
+  }
 }

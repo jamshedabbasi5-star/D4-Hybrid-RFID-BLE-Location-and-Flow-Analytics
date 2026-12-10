@@ -410,6 +410,11 @@ export function initializeDatabase(): void {
       artifact_hash TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS warehouse_model_artifacts (
+      model_id TEXT PRIMARY KEY REFERENCES ai_model_versions(id) ON DELETE CASCADE,
+      artifact_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS model_predictions (
       id TEXT PRIMARY KEY,
       model_id TEXT NOT NULL,

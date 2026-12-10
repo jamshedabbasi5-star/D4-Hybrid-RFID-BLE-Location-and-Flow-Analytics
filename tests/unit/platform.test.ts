@@ -94,7 +94,15 @@ test('AI trajectory, deterministic fallback, congestion, slotting, and holdout e
 
   const evalRes = runHoldoutEvaluation('qa@aetherflow.io');
   assert.ok(evalRes.runId.startsWith('RUN-'));
-  assert.ok(evalRes.mlMetrics.prediction.next_zone_top1_acc >= 0);
+  assert.equal(evalRes.mlMetrics.data_source, 'SYNTHETIC');
+  assert.ok(evalRes.mlMetrics.sample_count > 0);
+  assert.ok(!evalRes.mlMetrics.holdout_sessions.includes('LIVE-SESSION'));
+  assert.equal(evalRes.mlMetrics.positioning.median_distance_error_m, null);
+  assert.equal(evalRes.mlMetrics.congestion.lead_time_sec, null);
+  const staged = db.prepare('SELECT status FROM ai_model_versions WHERE id = ?').get(evalRes.modelId);
+  assert.equal(staged?.status, 'STAGING');
+  assert.ok(db.prepare('SELECT 1 FROM warehouse_model_artifacts WHERE model_id = ?').get(evalRes.modelId));
+  assert.equal(predictAssetTrajectories()[0].inference_mode, 'ML_MODEL');
 });
 
 test('Simulator handles misplaced item and reader outage scenarios', () => {
