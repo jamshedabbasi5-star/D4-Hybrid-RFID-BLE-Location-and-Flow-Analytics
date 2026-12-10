@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -36,6 +36,8 @@ import type {
   Warehouse,
   WarehouseZone,
 } from './types/platform';
+
+const Warehouse3DMap = lazy(() => import('./components/Warehouse3DMap'));
 
 type NavTab =
   | 'overview'
@@ -91,6 +93,8 @@ export default function App() {
   const [page, setPage] = useState(readPage);
   const { tab: activeTab } = page;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mapMode, setMapMode] = useState<'2d' | '3d'>('3d');
+  const [mapAssetId, setMapAssetId] = useState<string | null | undefined>(undefined);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
@@ -101,6 +105,7 @@ export default function App() {
     const restorePage = () => {
       setPage(readPage());
       setSelectedAssetId(null);
+      setMapAssetId(undefined);
     };
     window.addEventListener('hashchange', restorePage);
     return () => window.removeEventListener('hashchange', restorePage);
@@ -113,6 +118,7 @@ export default function App() {
     if (window.location.hash !== hash) window.history.pushState(null, '', hash);
     setPage(readPage());
     setSelectedAssetId(null);
+    setMapAssetId(undefined);
     setMenuOpen(false);
     window.scrollTo(0, 0);
   };
@@ -413,7 +419,20 @@ export default function App() {
                   <span><strong>{activeAlert.category.replaceAll('_', ' ')}</strong> · {activeAlert.location_label}</span>
                   <button type="button" onClick={() => navigate('alerts', { alert: page.alert })} className="rounded-lg border border-sky-200 bg-white px-3 py-1.5 font-semibold text-sky-800">Back to alert</button>
                 </div>}
-                <WarehouseLeafletMap
+                <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-2" role="group" aria-label="Warehouse map view">
+                  {(['3d', '2d'] as const).map((mode) => (
+                    <button type="button" key={mode} aria-pressed={mapMode === mode}
+                      onClick={() => setMapMode(mode)}
+                      className={'rounded-lg px-3 py-1.5 text-sm font-semibold ' + (mapMode === mode ? 'bg-sky-600 text-white' : 'hover:bg-slate-100')}>
+                      {mode.toUpperCase()} map
+                    </button>
+                  ))}
+                </div>
+                {mapMode === '3d' ? <Suspense fallback={<p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm">Loading 3D warehouse…</p>}>
+                  <Warehouse3DMap warehouse={warehouse} zones={zones} racks={racks} assets={assets}
+                    assetId={mapAssetId === undefined ? page.asset : mapAssetId} zoneId={page.zone}
+                    onSelectAsset={setMapAssetId} onDetails={setSelectedAssetId} onUse2D={() => setMapMode('2d')} />
+                </Suspense> : <WarehouseLeafletMap
                   warehouse={warehouse}
                   zones={zones}
                   racks={racks}
@@ -424,11 +443,14 @@ export default function App() {
                   inventory={inventory}
                   alerts={alerts}
                   congestionMap={congestionMap}
-                  selectedAssetId={selectedAssetId ?? page.asset}
+                  selectedAssetId={mapAssetId === undefined ? page.asset : mapAssetId}
                   focusZoneId={page.zone}
-                  onSelectAsset={setSelectedAssetId}
+                  onSelectAsset={(id) => {
+                    setMapAssetId(id);
+                    setSelectedAssetId(id);
+                  }}
                   onWarehouseUpdated={refreshAll}
-                />
+                />}
                 {focusedAsset && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-sm">
                   <span><strong>{focusedAsset.code}</strong> · {focusedAsset.name}</span>
                   <button type="button" onClick={() => navigate('tracking', { asset: focusedAsset.id, alert: page.alert })}
