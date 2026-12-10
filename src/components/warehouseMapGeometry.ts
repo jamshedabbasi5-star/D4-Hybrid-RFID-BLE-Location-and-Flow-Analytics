@@ -11,6 +11,13 @@ export function assetPoint(asset: Pick<Asset, 'est_x' | 'est_y'>, floor: Pick<Wa
   return warehousePoint(x, y, floor);
 }
 
+export function devicePoint(device: { x: number; y: number; z?: number | null }, floor: Pick<Warehouse, 'width_m' | 'height_m'>): [number, number, number] | null {
+  const point = assetPoint({ est_x: device.x, est_y: device.y }, floor);
+  if (!point) return null;
+  const height = device.z;
+  return [point[0], typeof height === 'number' && Number.isFinite(height) && height >= 0 ? height : 0, point[1]];
+}
+
 export function recordedRoute(positions: ReadonlyArray<{ x: number; y: number }>, floor: Pick<Warehouse, 'width_m' | 'height_m'>) {
   const route: Array<Array<[number, number]>> = [];
   let segment: Array<[number, number]> = [];

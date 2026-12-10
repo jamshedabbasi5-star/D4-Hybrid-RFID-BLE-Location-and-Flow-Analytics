@@ -430,6 +430,7 @@ export default function App() {
                 </div>
                 {mapMode === '3d' ? <Suspense fallback={<p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm">Loading 3D warehouse…</p>}>
                   <Warehouse3DMap warehouse={warehouse} zones={zones} racks={racks} assets={assets}
+                    readers={readers} gateways={gateways} anchors={anchors}
                     assetId={mapAssetId === undefined ? page.asset : mapAssetId} zoneId={page.zone}
                     onSelectAsset={setMapAssetId} onDetails={setSelectedAssetId} onUse2D={() => setMapMode('2d')} />
                 </Suspense> : <WarehouseLeafletMap

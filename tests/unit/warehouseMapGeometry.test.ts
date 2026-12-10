@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assetPoint, recordedRoute, warehousePoint } from '../../src/components/warehouseMapGeometry.ts';
+import { assetPoint, devicePoint, recordedRoute, warehousePoint } from '../../src/components/warehouseMapGeometry.ts';
 
 const hall = { width_m: 48, height_m: 28 };
+
+test('RF devices share the floor coordinates and only use a recorded valid mount height', () => {
+  assert.deepEqual(devicePoint({ x: 3, y: 5, z: 6.2 }, hall), [-21, 6.2, -9]);
+  assert.deepEqual(devicePoint({ x: 3, y: 5 }, hall), [-21, 0, -9]);
+  assert.deepEqual(devicePoint({ x: 3, y: 5, z: -1 }, hall), [-21, 0, -9]);
+  assert.equal(devicePoint({ x: 49, y: 5, z: 6.2 }, hall), null);
+});
 
 test('warehouse coordinates center the floor and preserve left/right and front/back orientation', () => {
   assert.deepEqual(warehousePoint(0, 0, hall), [-24, -14]);
