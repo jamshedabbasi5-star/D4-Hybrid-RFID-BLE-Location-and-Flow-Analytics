@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Asset, Rack, Warehouse, WarehouseZone } from '../types/platform';
 import { assetPoint, warehousePoint } from './warehouseMapGeometry';
+import { makeCartModels, makeWarehouseScene, warehouseFrustum, warehouseOverviewCamera } from './warehouseScene';
 
 interface Props {
   warehouse: Warehouse;
@@ -16,66 +17,22 @@ interface Props {
   onUse2D: () => void;
 }
 
-function makeFloor(floor: Pick<Warehouse, 'width_m' | 'height_m'>, zones: WarehouseZone[], racks: Rack[]) {
-  const group = new THREE.Group();
-  const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  const materials = new Map<string, THREE.MeshStandardMaterial>();
-  function box(x: number, y: number, z: number, w: number, h: number, d: number, color: string) {
-    let material = materials.get(color);
-    if (!material) {
-      material = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
-      materials.set(color, material);
-    }
-    const mesh = new THREE.Mesh(unitBox, material);
-    mesh.position.set(x, y, z);
-    mesh.scale.set(w, h, d);
-    group.add(mesh);
-  }
-
-  const { width_m: width, height_m: depth } = floor;
-  box(0, -0.23, 0, width, 0.46, depth, '#d8d4cf');
-  box(0, 0.5, -depth / 2, width, 1, 0.22, '#a7a29d');
-  for (const zone of zones) {
-    const w = zone.x_max - zone.x_min;
-    const d = zone.y_max - zone.y_min;
-    if (!(w > 0 && d > 0)) continue;
-    const [x, z] = warehousePoint(zone.x_min + w / 2, zone.y_min + d / 2, floor);
-    const pastel = new THREE.Color(zone.color || '#98918a').lerp(new THREE.Color('#ffffff'), 0.77);
-    box(x, 0.015, z, w, 0.03, d, '#' + pastel.getHexString());
-    const border = zone.is_restricted ? '#b93426' : '#caab76';
-    const height = zone.is_restricted ? 0.7 : 0.035;
-    for (const end of [-1, 1]) {
-      box(x, height / 2 + 0.035, z + end * d / 2, w, height, 0.065, border);
-      box(x + end * w / 2, height / 2 + 0.035, z, 0.065, height, d, border);
-    }
-    if (zone.zone_type === 'AISLE') {
-      for (let i = 1; i < w - 0.5; i += 2) box(x - w / 2 + i, 0.045, z, 0.8, 0.025, 0.08, '#ffffff');
-    }
-  }
-  for (const rack of racks) {
-    const [x, z] = warehousePoint(rack.x + rack.width / 2, rack.y + rack.height / 2, floor);
-    const levels = Math.max(1, Math.min(12, rack.levels));
-    const bays = Math.max(1, Math.ceil(rack.width / 3));
-    const spacing = rack.width / bays;
-    const height = levels * 0.8 + 0.3;
-    for (let b = 0; b <= bays; b++) {
-      for (const side of [-1, 1]) box(x - rack.width / 2 + b * spacing, height / 2, z + side * rack.height / 2, 0.12, height, 0.12, '#35434b');
-    }
-    for (let level = 0; level < levels; level++) {
-      const y = 0.22 + level * 0.8;
-      box(x, y, z, rack.width, 0.12, rack.height, '#ca480d');
-      for (let b = 0; b < bays; b++) {
-        box(x - rack.width / 2 + (b + 0.5) * spacing, y + 0.31, z, spacing * 0.69, 0.48, rack.height * 0.72, b % 2 ? '#c59262' : '#dcb085');
-      }
-    }
-  }
-  return { group, dispose: () => { unitBox.dispose(); materials.forEach((item) => item.dispose()); } };
-}
+const ZONE_LABELS: Record<string, string> = {
+  RCV: 'Receiving',
+  'BAY-A': 'Bay A',
+  'BAY-B': 'Bay B',
+  'AISLE-M1': 'Main aisle',
+  PACK: 'Packing & QC',
+  'HAZ-CAGE': 'Restricted cage',
+  DISP: 'Dispatch',
+};
 
 interface SceneView {
   camera: THREE.OrthographicCamera;
   controls: OrbitControls;
   markers: THREE.Group;
+  createCart: ReturnType<typeof makeCartModels>['create'];
+  updateShadows: () => void;
   draw: () => void;
   fit: () => void;
 }
@@ -106,12 +63,31 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       return;
     }
     const floor = { width_m, height_m };
-    const { group, dispose } = makeFloor(floor, layout.zones, layout.racks);
+    const { group, bounds, dispose } = makeWarehouseScene(floor, layout.zones, layout.racks);
+    const carts = makeCartModels();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f6efe8');
-    scene.add(group, new THREE.HemisphereLight('#fffdf9', '#b3a296', 2.2));
-    const sun = new THREE.DirectionalLight('#fff4e5', 2.5);
-    sun.position.set(-15, 35, 12);
+    scene.background = new THREE.Color('#ede6de');
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+    scene.add(group, new THREE.HemisphereLight('#e9f0f5', '#9f8372', 1.38));
+    const scale = Math.max(width_m, height_m, bounds.max.y);
+    const sun = new THREE.DirectionalLight('#fff1db', 2.05);
+    sun.position.set(-scale * 0.68, scale * 1.05, scale * 0.56);
+    sun.castShadow = true;
+    const shadowSpan = scale * 0.72;
+    sun.shadow.camera.left = -shadowSpan;
+    sun.shadow.camera.right = shadowSpan;
+    sun.shadow.camera.top = shadowSpan;
+    sun.shadow.camera.bottom = -shadowSpan;
+    sun.shadow.camera.far = scale * 3;
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.normalBias = 0.055;
+    sun.shadow.radius = 3;
+    sun.shadow.mapSize.set(1536, 1536);
     scene.add(sun);
     const markers = new THREE.Group();
     scene.add(markers);
@@ -123,8 +99,8 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     element.prepend(canvas);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     const controls = new OrbitControls(camera, canvas);
-    controls.minPolarAngle = 0.08;
-    controls.maxPolarAngle = Math.PI / 2.6;
+    controls.minPolarAngle = 0.12;
+    controls.maxPolarAngle = 1.27;
     controls.minZoom = 0.65;
     controls.maxZoom = 5;
     controls.listenToKeyEvents(canvas);
@@ -141,40 +117,45 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       const label = selectedLabel.current;
       if (label) {
         label.hidden = !marker;
-        if (marker) placeLabel(label, new THREE.Vector3(marker.position.x, 1.6, marker.position.z));
+        if (marker) placeLabel(label, new THREE.Vector3(marker.position.x, 1.43, marker.position.z));
       }
       Array.from(zoneLabels.current?.children ?? []).forEach((child, index) => {
         const zone = layout.zones[index];
         if (!(child instanceof HTMLElement) || !zone) return;
-        const [x, z] = warehousePoint((zone.x_min + zone.x_max) / 2, zone.y_min + 0.65, floor);
-        placeLabel(child, new THREE.Vector3(x, zone.zone_type === 'RACK_BAY' ? 2.85 : 0.14, z));
+        const zMargin = (zone.y_max - zone.y_min) * 0.09;
+        const [x, z] = warehousePoint((zone.x_min + zone.x_max) / 2, zone.y_min + zMargin, floor);
+        const levels = layout.racks.reduce((highest, rack) => rack.zone_id === zone.id ? Math.max(highest, rack.levels) : highest, 0);
+        placeLabel(child, new THREE.Vector3(x, levels > 0 ? Math.min(levels, 12) * 1.03 + 0.1 : 0.22, z));
       });
     };
-    const resize = () => {
-      const w = Math.max(element.clientWidth, 1);
-      const h = Math.max(element.clientHeight, 1);
-      const aspect = w / h;
-      const span = Math.max(height_m * 0.62, width_m * 0.58 / aspect);
-      camera.left = -span * aspect;
-      camera.right = span * aspect;
-      camera.top = span;
-      camera.bottom = -span;
+    const { center, camera: heroCamera } = warehouseOverviewCamera(bounds);
+    const frame = () => {
+      const width = Math.max(element.clientWidth, 1);
+      const height = Math.max(element.clientHeight, 1);
+      const { halfWidth, halfHeight } = warehouseFrustum(heroCamera, bounds, width / height);
+      camera.left = -halfWidth;
+      camera.right = halfWidth;
+      camera.top = halfHeight;
+      camera.bottom = -halfHeight;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      renderer.setSize(width, height, false);
+    };
+    const resize = () => {
+      frame();
       draw();
     };
     const fit = () => {
-      controls.target.set(0, 0, 0);
-      camera.position.set(width_m * 0.24, Math.max(width_m, height_m) * 0.85, height_m * 0.77);
+      controls.target.copy(center);
+      camera.position.copy(heroCamera.position);
       camera.zoom = 1;
-      camera.updateProjectionMatrix();
+      frame();
       controls.update();
       draw();
     };
-    view.current = { camera, controls, markers, draw, fit };
+    view.current = { camera, controls, markers, draw, fit, createCart: carts.create,
+      updateShadows: () => { renderer.shadowMap.needsUpdate = true; } };
     controls.addEventListener('change', draw);
     fit();
-    resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
 
@@ -190,8 +171,9 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       const rect = canvas.getBoundingClientRect();
       const ray = new THREE.Raycaster();
       ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), camera);
-      const hit = ray.intersectObjects(markers.children, false)[0];
-      if (hit) select.current(hit.object.userData.id as string);
+      const hit = ray.intersectObjects(markers.children, true)[0];
+      const assetId = hit?.object.parent?.userData.id as string | undefined;
+      if (assetId) select.current(assetId);
     };
     const lost = (event: Event) => { event.preventDefault(); setUnavailable(true); };
     canvas.addEventListener('pointerdown', down);
@@ -203,6 +185,8 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       controls.removeEventListener('change', draw);
       controls.dispose();
       dispose();
+      carts.dispose();
+      sun.shadow.dispose();
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointerup', up);
       canvas.removeEventListener('webglcontextlost', lost);
@@ -215,26 +199,18 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
     const current = view.current;
     if (!current) return;
     const floor = { width_m, height_m };
-    const geometry = new THREE.CylinderGeometry(0.49, 0.65, 0.35, 24);
-    const normal = new THREE.MeshStandardMaterial({ color: '#246e83' });
-    const active = new THREE.MeshStandardMaterial({ color: '#eb5309', emissive: '#521300' });
     for (const asset of assets) {
       const point = assetPoint(asset, floor);
       if (!point) continue;
       const selected = asset.id === assetId;
-      const marker = new THREE.Mesh(geometry, selected ? active : normal);
-      marker.position.set(point[0], 0.32, point[1]);
+      const marker = current.createCart(selected, asset.asset_type.toLowerCase().includes('tote'));
+      marker.position.set(point[0], 0, point[1]);
       marker.userData = { id: asset.id, selected };
-      if (selected) marker.scale.setScalar(1.35);
       current.markers.add(marker);
     }
+    current.updateShadows();
     current.draw();
-    return () => {
-      current.markers.clear();
-      geometry.dispose();
-      normal.dispose();
-      active.dispose();
-    };
+    return () => { current.markers.clear(); };
   }, [assetId, assets, height_m, layout, unavailable, width_m]);
 
   useEffect(() => {
@@ -271,7 +247,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, assetI
       </div>
       <div ref={host} className="relative h-[420px] overflow-hidden sm:h-[540px]">
         <div ref={zoneLabels} aria-hidden="true" className="pointer-events-none absolute inset-0">
-          {layout.zones.map((zone) => <span key={zone.id} hidden className={'absolute -translate-x-1/2 rounded border bg-white/90 px-1.5 py-0.5 text-[11px] font-bold ' + (zone.id === zoneId ? 'border-sky-600 text-sky-800' : 'border-slate-200')}>{zone.code}</span>)}
+          {layout.zones.map((zone) => <span key={zone.id} hidden className={'absolute -translate-x-1/2 whitespace-nowrap rounded-lg border bg-white/95 px-2 py-0.5 text-[11px] font-bold shadow-sm ' + (zone.id === zoneId ? 'border-sky-600 text-sky-800' : 'border-slate-300')}>{ZONE_LABELS[zone.code] ?? zone.code}</span>)}
         </div>
         <span ref={selectedLabel} hidden aria-hidden="true" className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded bg-sky-700 px-2 py-1 text-xs font-bold text-white">{selected?.code}</span>
       </div>
