@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Bluetooth, MapPin, Radio, ShoppingCart, Triangle } from 'lucide-react';
+import { Bluetooth, Maximize, MapPin, Radio, ShoppingCart, Triangle } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import type { AoaAnchor, Asset, BleGateway, Rack, RfidReader, Warehouse, WarehouseZone } from '../types/platform';
 import { assetPoint, devicePoint, recordedRoute, warehousePoint } from './warehouseMapGeometry';
@@ -23,10 +23,13 @@ interface Props {
 }
 
 const DEVICE_KINDS = {
-  reader: { label: 'UHF RFID reader', icon: Radio, color: '#1d5d9b', badge: 'bg-blue-700 text-white' },
-  gateway: { label: 'BLE gateway', icon: Bluetooth, color: '#126950', badge: 'bg-emerald-800 text-white' },
-  anchor: { label: 'AoA anchor', icon: Triangle, color: '#6335a5', badge: 'bg-violet-800 text-white' },
+  reader: { label: 'UHF RFID reader', filter: 'UHF RFID', role: 'Reads nearby inventory tags', explanation: 'Logs when a tag passes within range. Use its zone to identify where the read occurred.', icon: Radio, color: '#1d5d9b', badge: 'bg-blue-700 text-white', tint: 'border-blue-200 bg-blue-50 text-blue-950' },
+  gateway: { label: 'BLE gateway', filter: 'BLE', role: 'Receives cart beacon signals', explanation: 'Receives signals from BLE beacons on carts and equipment. Signal observations help estimate the asset’s zone.', icon: Bluetooth, color: '#126950', badge: 'bg-emerald-800 text-white', tint: 'border-emerald-200 bg-emerald-50 text-emerald-950' },
+  anchor: { label: 'AoA anchor', filter: 'AoA', role: 'Measures signal direction', explanation: 'Measures the angle of arrival of compatible Bluetooth signals. Calibrated anchors help the system estimate asset positions.', icon: Triangle, color: '#6335a5', badge: 'bg-violet-800 text-white', tint: 'border-violet-200 bg-violet-50 text-violet-950' },
 };
+
+type DeviceKind = keyof typeof DEVICE_KINDS;
+const DEVICE_KIND_ORDER: DeviceKind[] = ['reader', 'gateway', 'anchor'];
 
 type Device =
   | (RfidReader & { kind: 'reader' })
@@ -35,6 +38,10 @@ type Device =
 
 function deviceKey(device: Device) {
   return device.kind + ':' + device.id;
+}
+
+function displayStatus(status: string) {
+  return status ? status.toLowerCase().split('_').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ') : 'Unknown';
 }
 
 const ZONE_LABELS: Record<string, string> = {
@@ -69,6 +76,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
   const rulers = useRef<SVGSVGElement>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [showDevices, setShowDevices] = useState(true);
+  const [deviceFilter, setDeviceFilter] = useState<DeviceKind | 'all'>('all');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ id: string; positions: Array<{ x: number; y: number }>; error?: boolean } | null>(null);
   const { width_m, height_m } = warehouse;
@@ -86,7 +94,10 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
     return point ? [{ device, point }] : [];
   }), [devices, height_m, width_m]);
   const maxDeviceHeight = mappedDevices.reduce((highest, { point }) => Math.max(highest, point[1] + 0.6), 0);
-  const selectedDevice = showDevices ? mappedDevices.find(({ device }) => deviceKey(device) === selectedDeviceId)?.device : undefined;
+  const visibleDevices = useMemo(() => deviceFilter === 'all' ? mappedDevices : mappedDevices.filter(({ device }) => device.kind === deviceFilter),
+    [deviceFilter, mappedDevices]);
+  const selectedDevice = showDevices ? visibleDevices.find(({ device }) => deviceKey(device) === selectedDeviceId)?.device : undefined;
+  const deviceStatus = selectedDevice ? displayStatus(selectedDevice.status) : '';
   const focusedZone = layout.zones.find((zone) => zone.id === zoneId);
   useEffect(() => {
     select.current = (id) => {
@@ -324,7 +335,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
       [kind, new THREE.MeshBasicMaterial({ color: style.color })]));
     const stemMaterial = new THREE.LineBasicMaterial({ color: DEVICE_KINDS.anchor.color, transparent: true, opacity: 0.55 });
     const stems: THREE.BufferGeometry[] = [];
-    for (const { device, point: [x, y, z] } of mappedDevices) {
+    for (const { device, point: [x, y, z] } of visibleDevices) {
       const marker = new THREE.Group();
       marker.position.set(x, y + 0.35, z);
       const footprint = new THREE.Mesh(footGeometry, materials[device.kind]);
@@ -345,7 +356,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
       footGeometry.dispose();
       Object.values(materials).forEach((material) => material.dispose());
     };
-  }, [layout, mappedDevices, maxDeviceHeight, showDevices, unavailable]);
+  }, [layout, visibleDevices, maxDeviceHeight, showDevices, unavailable]);
 
   const routeSegments = useMemo(() => recordedRoute(history?.id === assetId ? history.positions : [], { width_m, height_m }),
     [assetId, height_m, history, width_m]);
@@ -398,9 +409,12 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
     </div>
   );
   return (
-    <section aria-label="3D warehouse map" className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3">
-        <span className="text-sm font-semibold">{warehouse.name} · {width_m} × {height_m} m</span>
+    <section aria-label="3D warehouse map" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+        <div>
+          <p className="font-display text-sm font-bold">{warehouse.name}</p>
+          <p className="mt-0.5 text-xs text-slate-600">{width_m} × {height_m} m · {warehouse.positioning_mode === 'SIMULATED' ? 'Simulated positioning' : warehouse.positioning_mode === 'BLE_AOA' ? 'BLE angle-of-arrival positioning' : 'BLE signal-strength positioning'}</p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-2">Asset
             <select value={assetId ?? ''} onChange={(event) => select.current(event.target.value || null)} className="max-w-40 rounded-lg border border-slate-300 px-2 py-1">
@@ -414,10 +428,28 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
           }} className={'inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 font-semibold ' + (showDevices ? 'border-sky-200 bg-sky-50 text-sky-900' : 'border-slate-200 hover:bg-slate-50')}>
             <Radio className="size-4" aria-hidden="true" /> RF Devices
           </button>
-          <button type="button" onClick={() => view.current?.fit()} className="rounded-lg border border-slate-200 px-3 py-1.5 font-semibold hover:bg-slate-50">Fit warehouse</button>
+          <button type="button" onClick={() => view.current?.fit()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 font-semibold hover:bg-slate-50"><Maximize className="size-3.5" aria-hidden="true" /> Fit warehouse</button>
         </div>
       </div>
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_216px]">
+      {showDevices && <div role="group" aria-label="Filter RF devices by type" className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+        <button type="button" aria-pressed={deviceFilter === 'all'} onClick={() => setDeviceFilter('all')}
+          className={'rounded-full border px-3 py-1.5 text-xs font-semibold ' + (deviceFilter === 'all' ? 'border-slate-700 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700')}>
+          All devices <span className="ml-1 tabular-nums">{mappedDevices.length}</span>
+        </button>
+        {DEVICE_KIND_ORDER.map((kind) => {
+          const style = DEVICE_KINDS[kind];
+          const count = mappedDevices.filter(({ device }) => device.kind === kind).length;
+          return <button type="button" key={kind} aria-pressed={deviceFilter === kind}
+            onClick={() => {
+              setDeviceFilter(kind);
+              if (selectedDevice?.kind !== kind) setSelectedDeviceId(null);
+            }} className={'flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold hover:shadow-sm ' + (deviceFilter === kind ? style.tint : 'border-slate-200 bg-white')}>
+            <style.icon className="size-3.5" style={{ color: style.color }} aria-hidden="true" />
+            {style.filter} <span className="tabular-nums text-slate-600">{count}</span>
+          </button>;
+        })}
+      </div>}
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_245px]">
       <div ref={host} className="relative h-[390px] min-w-0 overflow-hidden sm:h-[550px]">
         <svg ref={rulers} aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-hidden">
           {[width_m, height_m].map((length, index) => <g key={index}>
@@ -430,7 +462,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
         </div>
         <span ref={selectedLabel} hidden aria-hidden="true" className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded bg-sky-700 px-2 py-1 text-xs font-bold text-white">{selected?.code}</span>
         <div ref={deviceLabels} className="pointer-events-none absolute inset-0">
-          {showDevices && mappedDevices.map(({ device }) => {
+          {showDevices && visibleDevices.map(({ device }) => {
             const style = DEVICE_KINDS[device.kind];
             const active = deviceKey(device) === selectedDeviceId;
             const offset = device.kind === 'reader' ? '-8px' : device.kind === 'gateway' ? '8px' : '0px';
@@ -438,35 +470,39 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
               aria-label={style.label + ': ' + device.name} aria-pressed={active} title={device.name}
               onClick={() => setSelectedDeviceId(active ? null : deviceKey(device))}
               style={{ marginLeft: offset }}
-              className={'pointer-events-auto absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white shadow-md focus-visible:z-10 ' + style.badge + (active ? ' z-10 ring-2 ring-slate-700' : '')}>
+              className={'pointer-events-auto absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white shadow-md hover:z-10 focus-visible:z-10 ' + style.badge + (active ? ' z-10 ring-2 ring-slate-700' : '')}>
               <style.icon className="size-3.5" aria-hidden="true" />
+              {active && <span className="pointer-events-none absolute bottom-full left-1/2 mb-1 max-w-40 -translate-x-1/2 truncate rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white shadow-sm" aria-hidden="true">{device.name}</span>}
             </button>;
           })}
         </div>
+        <div aria-hidden="true" className="pointer-events-none absolute bottom-2 left-2 rounded-lg border border-white/70 bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-sm sm:bottom-3 sm:left-3">
+          Drag to rotate · Scroll to zoom
+        </div>
       </div>
-      <aside aria-label="Map details" className="space-y-4 border-t border-slate-200 bg-white p-3.5 text-sm lg:border-l lg:border-t-0">
+      <aside aria-label="Map details" className="space-y-4 border-t border-slate-200 bg-white p-4 text-sm lg:border-l lg:border-t-0">
         {showDevices && <div className="space-y-2">
-          <h2 className="font-display text-sm font-bold">RF devices</h2>
-          <ul className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-slate-700">
-            {Object.entries(DEVICE_KINDS).map(([kind, style]) => (
-              <li key={kind} className="flex items-center gap-1"><style.icon className="size-3.5" style={{ color: style.color }} aria-hidden="true" /> {style.label}</li>
-            ))}
-          </ul>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold">Map inspector</h2>
+            <span role="status" className="text-xs text-slate-600">{visibleDevices.length} shown</span>
+          </div>
           <label className="grid gap-1 text-xs font-semibold">Inspect device
-            <select value={selectedDeviceId ?? ''} onChange={(event) => setSelectedDeviceId(event.target.value || null)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+            <select value={selectedDevice ? deviceKey(selectedDevice) : ''} onChange={(event) => setSelectedDeviceId(event.target.value || null)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
               <option value="">Select a device</option>
-              {mappedDevices.map(({ device }) => <option key={deviceKey(device)} value={deviceKey(device)}>{device.name}</option>)}
+              {visibleDevices.map(({ device }) => <option key={deviceKey(device)} value={deviceKey(device)}>{device.name}</option>)}
             </select>
           </label>
-          {!mappedDevices.length && <p role="status" className="text-xs text-slate-600">No RF devices have map coordinates.</p>}
+          {!visibleDevices.length && <p role="status" className="text-xs text-slate-600">No mapped devices in this view.</p>}
         </div>}
         {selectedDevice ? <div className="space-y-2 rounded-lg border border-slate-200 p-3">
-          <h3 className="font-semibold">{selectedDevice.name}</h3>
-          <p className="text-xs text-slate-600">{DEVICE_KINDS[selectedDevice.kind].label} · {selectedDevice.status}</p>
+          <div className={'rounded-lg border px-2.5 py-2 text-xs font-semibold ' + DEVICE_KINDS[selectedDevice.kind].tint}>{DEVICE_KINDS[selectedDevice.kind].label}</div>
+          <h3 className="break-words font-semibold">{selectedDevice.name}</h3>
+          <p className="text-xs leading-relaxed text-slate-600">{DEVICE_KINDS[selectedDevice.kind].explanation}</p>
           <dl className="space-y-2 text-xs">
+            <div><dt className="text-slate-600">Status</dt><dd className={selectedDevice.status === 'ONLINE' ? 'font-semibold text-emerald-800' : 'font-semibold text-slate-800'}>{deviceStatus}</dd></div>
             <div><dt className="text-slate-600">Zone</dt><dd>{zones.find((zone) => zone.id === selectedDevice.zone_id)?.name ?? selectedDevice.zone_id ?? 'Unknown'}</dd></div>
             <div><dt className="text-slate-600">Device ID</dt><dd className="break-all">{selectedDevice.id}</dd></div>
-            {selectedDevice.kind === 'reader' && <div><dt className="text-slate-600">Protocol</dt><dd>{selectedDevice.protocol}</dd></div>}
+            {selectedDevice.kind === 'reader' && <div><dt className="text-slate-600">Protocol</dt><dd>{selectedDevice.protocol.startsWith('SIMULATED_') ? 'Simulated ' + selectedDevice.protocol.slice(10) : selectedDevice.protocol}</dd></div>}
             {selectedDevice.kind === 'gateway' && <div><dt className="text-slate-600">Ingest protocol</dt><dd>{selectedDevice.ingest_protocol}</dd></div>}
             {selectedDevice.kind === 'anchor' && <>
               <div><dt className="text-slate-600">Mount height</dt><dd>{Number.isFinite(selectedDevice.z) && selectedDevice.z >= 0 ? selectedDevice.z + ' m' : 'Unspecified'}</dd></div>
@@ -500,8 +536,16 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
           </div>
           <button type="button" onClick={() => onDetails(selected.id)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-semibold text-sky-800">Asset history</button>
         </> : <>
-          <h2 className="font-display text-sm font-bold">Asset details</h2>
-          <p className="text-slate-600">Select a cart on the map or in the asset picker to see its location and route.</p>
+          {showDevices && <ul aria-label="What each RF device does" className="divide-y divide-slate-200 rounded-xl border border-slate-200">
+            {DEVICE_KIND_ORDER.map((kind) => {
+              const style = DEVICE_KINDS[kind];
+              return <li key={kind} className="flex items-center gap-2.5 p-2.5">
+                <span className={'grid size-8 shrink-0 place-items-center rounded-lg border ' + style.tint}><style.icon className="size-4" aria-hidden="true" /></span>
+                <span><strong className="block text-xs">{style.label}</strong><span className="block text-xs text-slate-600">{style.role}</span></span>
+              </li>;
+            })}
+          </ul>}
+          <p className="text-xs leading-relaxed text-slate-600">Select a cart to see its location and recorded route.</p>
         </>}
       </aside>
       </div>
