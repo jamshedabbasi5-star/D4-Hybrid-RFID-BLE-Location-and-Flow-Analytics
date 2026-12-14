@@ -1,9 +1,12 @@
+import { GatewayTimestamp } from './GatewayTimestamp';
+import { alertSeverity, mapAlertLocations } from './warehouseAlerts';
+import { PercentageBadge } from './PercentageBadge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Bluetooth, Maximize, MapPin, Radio, ShoppingCart, Triangle } from 'lucide-react';
+import { AlertTriangle, Bluetooth, Maximize, MapPin, Radio, ShoppingCart, Triangle } from 'lucide-react';
 import { apiFetch } from '../services/api';
-import type { AoaAnchor, Asset, BleGateway, Rack, RfidReader, Warehouse, WarehouseZone } from '../types/platform';
+import type { AlertItem, AoaAnchor, Asset, BleGateway, InventoryItem, Rack, RfidReader, Warehouse, WarehouseZone } from '../types/platform';
 import { assetPoint, devicePoint, recordedRoute, warehousePoint } from './warehouseMapGeometry';
 import { makeCartModels, makeWarehouseScene, warehouseFrustum, warehouseOverviewCamera } from './warehouseScene';
 
@@ -15,6 +18,10 @@ interface Props {
   readers: RfidReader[];
   gateways: BleGateway[];
   anchors: AoaAnchor[];
+  inventory: InventoryItem[];
+  alerts: AlertItem[];
+  alertId: string | null;
+  onOpenAlert: (id: string) => void;
   assetId: string | null;
   zoneId: string | null;
   onSelectAsset: (id: string | null) => void;
@@ -66,13 +73,16 @@ interface SceneView {
   fit: () => void;
 }
 
-export default function Warehouse3DMap({ warehouse, zones, racks, assets, readers, gateways, anchors, assetId, zoneId, onSelectAsset, onDetails, onUse2D }: Props) {
+export default function Warehouse3DMap({ warehouse, zones, racks, assets, readers, gateways, anchors, inventory, alerts, alertId, onOpenAlert, assetId, zoneId, onSelectAsset, onDetails, onUse2D }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<SceneView | null>(null);
   const select = useRef(onSelectAsset);
   const selectedLabel = useRef<HTMLSpanElement>(null);
   const zoneLabels = useRef<HTMLDivElement>(null);
   const deviceLabels = useRef<HTMLDivElement>(null);
+  const alertLabels = useRef<HTMLDivElement>(null);
+  const [inspectedAlertId, setInspectedAlertId] = useState(alertId ?? "");
+  useEffect(() => setInspectedAlertId(alertId ?? ""), [alertId]);
   const rulers = useRef<SVGSVGElement>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [showDevices, setShowDevices] = useState(true);
@@ -93,6 +103,9 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
     const point = devicePoint(device, { width_m, height_m });
     return point ? [{ device, point }] : [];
   }), [devices, height_m, width_m]);
+  const alertLocations = useMemo(() => mapAlertLocations(alerts, { width_m, height_m }, layout.zones, layout.racks, assets, inventory, mappedDevices),
+    [alerts, assets, height_m, inventory, layout, mappedDevices, width_m]);
+  const inspectedAlert = alertLocations.active.find((alert) => alert.id === inspectedAlertId);
   const maxDeviceHeight = mappedDevices.reduce((highest, { point }) => Math.max(highest, point[1] + 0.6), 0);
   const visibleDevices = useMemo(() => deviceFilter === 'all' ? mappedDevices : mappedDevices.filter(({ device }) => device.kind === deviceFilter),
     [deviceFilter, mappedDevices]);
@@ -183,6 +196,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
     controls.maxZoom = 5;
     controls.listenToKeyEvents(canvas);
     const projected = new THREE.Vector3();
+    const projectedAlert = new THREE.Vector3();
     const measure = (index: number, start: THREE.Vector3, end: THREE.Vector3) => {
       const group = rulers.current?.children[index];
       const line = group?.querySelector('line');
@@ -229,6 +243,10 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
         const levels = layout.racks.reduce((highest, rack) => rack.zone_id === zone.id ? Math.max(highest, rack.levels) : highest, 0);
         placeLabel(child, new THREE.Vector3(x, levels > 0 ? Math.min(levels, 12) * 1.03 + 0.1 : 0.22, z));
       });
+      for (const label of alertLabels.current?.children ?? []) {
+        if (!(label instanceof HTMLElement)) continue;
+        placeLabel(label, projectedAlert.set(Number(label.dataset.x), Number(label.dataset.y), Number(label.dataset.z)));
+      }
       Array.from(deviceLabels.current?.children ?? []).forEach((child, index) => {
         const entry = devices.children[index];
         if (!(child instanceof HTMLElement)) return;
@@ -403,6 +421,24 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
     current.draw();
   }, [focusedZone, width_m, height_m, maxDeviceHeight]);
 
+  useEffect(() => {
+    view.current?.draw();
+  }, [alertLocations, layout, maxDeviceHeight, unavailable]);
+
+  function inspectAlert(id: string) {
+    setInspectedAlertId(id);
+    const location = alertLocations.groups.find((group) => group.alerts.some((alert) => alert.id === id));
+    const current = view.current;
+    if (!location || !current) return;
+
+    const [x, y, z] = location.point;
+    const delta = new THREE.Vector3(x, y / 2, z).sub(current.controls.target);
+    current.controls.target.add(delta);
+    current.camera.position.add(delta);
+    current.controls.update();
+    current.draw();
+  }
+
   if (unavailable) return (
     <div role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
       3D rendering is unavailable in this browser. <button type="button" onClick={onUse2D} className="font-semibold text-sky-800 underline">Open 2D map</button>
@@ -476,11 +512,45 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
             </button>;
           })}
         </div>
+        <div ref={alertLabels} className="pointer-events-none absolute inset-0 z-20">
+          {alertLocations.groups.map(({ point: [x, y, z], alerts: groupAlerts }) => {
+            const alert = groupAlerts[0];
+            const active = groupAlerts.some((entry) => entry.id === inspectedAlertId);
+            return <button key={alert.id} type="button" hidden data-x={x} data-y={y} data-z={z}
+              aria-pressed={active} aria-label={alert.severity + ' · ' + alert.category.replaceAll('_', ' ') + ' · ' + groupAlerts.length + ' alerts at this location'}
+              title={alert.category.replaceAll('_', ' ') + ' · ' + alert.location_label}
+              onClick={() => inspectAlert(active ? inspectedAlertId : alert.id)}
+              className={'pointer-events-auto absolute inline-flex -translate-x-1/2 -translate-y-full items-center gap-1 whitespace-nowrap rounded-lg border-2 border-white px-2 py-1 text-xs font-bold shadow-md ' + alertSeverity[alert.severity].badge + (active ? ' z-10 ring-2 ring-slate-900' : '')}>
+              <AlertTriangle className="size-3.5" aria-hidden="true" /> {alert.severity} {groupAlerts.length > 1 && <span>· {groupAlerts.length}</span>}
+            </button>;
+          })}
+        </div>
         <div aria-hidden="true" className="pointer-events-none absolute bottom-2 left-2 rounded-lg border border-white/70 bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-sm sm:bottom-3 sm:left-3">
           Drag to rotate · Scroll to zoom
         </div>
       </div>
       <aside aria-label="Map details" className="space-y-4 border-t border-slate-200 bg-white p-4 text-sm lg:border-l lg:border-t-0">
+        <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+          <h2 className="font-display font-bold">Active alerts <span className="tabular-nums">({alertLocations.active.length})</span></h2>
+          {alertLocations.active.length ? <>
+            <label className="grid gap-1 font-medium">Inspect alert
+              <select value={inspectedAlert?.id ?? ''} onChange={(event) => inspectAlert(event.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                <option value="">Select an alert</option>
+                {alertLocations.active.map((alert) => <option key={alert.id} value={alert.id}>
+                  {alert.severity} · {alert.category.replaceAll('_', ' ')} · {alert.location_label}
+                </option>)}
+              </select>
+            </label>
+            {inspectedAlert && <div className="space-y-2">
+              <span className={'inline-block rounded-md px-2 py-0.5 text-xs font-bold ' + alertSeverity[inspectedAlert.severity].badge}>{inspectedAlert.severity}</span>
+              <h3 className="font-semibold">{inspectedAlert.category.replaceAll('_', ' ')}</h3>
+              <p>{inspectedAlert.location_label || 'Location unavailable'} · {displayStatus(inspectedAlert.status)}</p>
+              <p className="text-slate-700"><GatewayTimestamp value={inspectedAlert.detected_at} /></p>
+              {!alertLocations.groups.some((group) => group.alerts.includes(inspectedAlert)) && <p className="text-slate-600">No mappable position</p>}
+              <button type="button" onClick={() => onOpenAlert(inspectedAlert.id)} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-semibold text-sky-800">Open alert details</button>
+            </div>}
+          </> : <p className="text-slate-600">No active alerts.</p>}
+        </div>
         {showDevices && <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-bold">Map inspector</h2>
@@ -501,6 +571,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
           <dl className="space-y-2 text-xs">
             <div><dt className="text-slate-600">Status</dt><dd className={selectedDevice.status === 'ONLINE' ? 'font-semibold text-emerald-800' : 'font-semibold text-slate-800'}>{deviceStatus}</dd></div>
             <div><dt className="text-slate-600">Zone</dt><dd>{zones.find((zone) => zone.id === selectedDevice.zone_id)?.name ?? selectedDevice.zone_id ?? 'Unknown'}</dd></div>
+            <div><dt className="text-slate-600">Last seen</dt><dd><GatewayTimestamp value={selectedDevice.kind === "reader" ? selectedDevice.last_heartbeat : selectedDevice.last_seen} /></dd></div>
             <div><dt className="text-slate-600">Device ID</dt><dd className="break-all">{selectedDevice.id}</dd></div>
             {selectedDevice.kind === 'reader' && <div><dt className="text-slate-600">Protocol</dt><dd>{selectedDevice.protocol.startsWith('SIMULATED_') ? 'Simulated ' + selectedDevice.protocol.slice(10) : selectedDevice.protocol}</dd></div>}
             {selectedDevice.kind === 'gateway' && <div><dt className="text-slate-600">Ingest protocol</dt><dd>{selectedDevice.ingest_protocol}</dd></div>}
@@ -522,7 +593,7 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
               </div>
               <div>
                 <dt className="mb-1 text-xs text-slate-600">Location confidence</dt>
-                <dd className="rounded-lg bg-sky-50 px-3 py-2 text-center text-xl font-bold tabular-nums text-sky-800">{Math.round(selected.location_confidence * 100)}%</dd>
+                <dd className="rounded-lg bg-sky-50 px-3 py-2 text-center text-xl font-bold tabular-nums text-sky-800"><PercentageBadge value={selected.location_confidence * 100} metric="confidence" /></dd>
               </div>
               <div><dt className="text-xs text-slate-600">Data source</dt><dd>{selected.data_source === 'SIMULATOR' ? 'Simulated' : 'Hardware'}</dd></div>
               <div><dt className="text-xs text-slate-600">BLE beacon</dt><dd>{selected.beacon_id ?? 'Not associated'}</dd></div>

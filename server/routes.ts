@@ -427,7 +427,9 @@ apiRouter.post('/gateway/live/polling', requireAuth, requireRole('Admin', 'Super
     enabled,
     intervalMs,
   });
-  res.json(liveGatewayClient.getStatus());
+  const status = liveGatewayClient.getStatus();
+  broadcastWs('gateway:polling', { pollingEnabled: status.pollingEnabled });
+  res.json(status);
 });
 
 // ======================== ASSETS, TRACKING, LOCATIONS, FUSION ========================

@@ -1,3 +1,5 @@
+import { GatewayTimestamp } from './GatewayTimestamp';
+import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../services/api';
@@ -388,14 +390,14 @@ export const DevicesAndRegistryView: React.FC<{
                     <td className="py-2 px-4 font-mono font-semibold text-slate-900">{g.id}</td>
                     <td className="py-2 px-4">{g.name} ({g.vendor})</td>
                     <td className="py-2 px-4 font-mono">{g.ingest_protocol} · {g.mac_address}</td>
-                    <td className="py-2 px-4 text-right font-mono tabular-nums">{(g.packet_loss_rate * 100).toFixed(1)}%</td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums"><PercentageBadge value={g.packet_loss_rate * 100} metric="loss" digits={1} /></td>
                     <td className="py-2 px-4">
                       <span className={g.status === 'ONLINE' ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
                         {g.status}
                       </span>
                     </td>
                     <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-500">
-                      {new Date(g.last_seen).toLocaleTimeString()}
+                      <GatewayTimestamp value={g.last_seen} />
                     </td>
                   </tr>
                 ))}
@@ -421,7 +423,7 @@ export const DevicesAndRegistryView: React.FC<{
                   <tr key={b.id}>
                     <td className="py-2 px-4 font-mono font-semibold text-slate-900">{b.id}</td>
                     <td className="py-2 px-4 font-mono text-slate-600">{b.mac_address}</td>
-                    <td className="py-2 px-4 text-right font-mono tabular-nums">{b.battery_pct}%</td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums"><PercentageBadge value={b.battery_pct} metric="battery" /></td>
                     <td className="py-2 px-4 text-right font-mono tabular-nums">{b.last_rssi ?? '—'} dBm</td>
                     <td className="py-2 px-4">
                       <select
@@ -556,7 +558,7 @@ export const DevicesAndRegistryView: React.FC<{
                         <div className="font-mono text-slate-500">{m.epc.slice(-10)}</div>
                       </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-sky-700">{m.asset_code}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">{(m.confidence * 100).toFixed(0)}%</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums"><PercentageBadge value={m.confidence * 100} metric="confidence" /></td>
                       <td className="py-2.5 px-4 text-slate-600 max-w-md">{ev.join(' · ')}</td>
                       <td className="py-2.5 px-4 font-semibold">{m.status}</td>
                       <td className="py-2.5 px-4 text-right space-x-1.5">

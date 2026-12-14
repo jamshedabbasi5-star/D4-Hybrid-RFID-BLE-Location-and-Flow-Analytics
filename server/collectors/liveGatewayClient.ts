@@ -76,7 +76,8 @@ export interface NormalizedLiveUhfItem {
   count: number;
   customcode: string;
   observed_at: string;
-  received_at: string;
+  observed_at_source: 'device' | 'fallback';
+  received_at: string | null;
   ingested: boolean;
   deduplicated: boolean;
 }
@@ -101,7 +102,8 @@ export interface NormalizedLiveBleItem {
   refpower: number | null;
   data1: string | null;
   observed_at: string;
-  received_at: string;
+  observed_at_source: 'device' | 'fallback';
+  received_at: string | null;
   ingested: boolean;
   deduplicated: boolean;
 }
@@ -126,6 +128,8 @@ export interface EndpointDispatchState {
   latencyMs: number | null;
   dispatchedAt: string | null;
   receivedAt: string | null;
+  lastSuccessfulAt: string | null;
+  latestObservedAt: string | null;
   recordsFetched: number;
   recordsIngested: number;
   recordsDeduplicated: number;
@@ -155,7 +159,7 @@ export interface DispatchLogEntry {
 
 type WsBroadcaster = (event: string, payload: unknown) => void;
 
-export function parseGatewayTimestamp(ts?: string | null, fallback?: string | null): string {
+function readDeviceTimestamp(ts?: string | null): string | null {
   const candidate = (ts || '').trim();
   if (candidate) {
     // Handles "2026-11-27 13:16:38.768" -> ISO UTC
@@ -167,6 +171,12 @@ export function parseGatewayTimestamp(ts?: string | null, fallback?: string | nu
       return new Date(parsed).toISOString();
     }
   }
+  return null;
+}
+
+export function parseGatewayTimestamp(ts?: string | null, fallback?: string | null): string {
+  const deviceTimestamp = readDeviceTimestamp(ts);
+  if (deviceTimestamp) return deviceTimestamp;
   if (fallback) {
     const parsedFb = Date.parse(fallback);
     if (!Number.isNaN(parsedFb)) {
@@ -228,7 +238,8 @@ export function normalizeLiveUhfRecord(
   const rawRssi = Number(record.rssi ?? -70);
   // Gateway returns positive magnitudes (e.g., 87 for -87 dBm)
   const rssiDbm = Math.max(-105, Math.min(-15, rawRssi > 0 ? -rawRssi : rawRssi));
-  const observedAt = parseGatewayTimestamp(record.timestamp, receivedAt);
+  const deviceTimestamp = readDeviceTimestamp(record.timestamp);
+  const observedAt = deviceTimestamp ?? parseGatewayTimestamp(null, receivedAt);
 
   return {
     input: {
@@ -260,6 +271,7 @@ export function normalizeLiveUhfRecord(
       count: Number(record.count ?? 1),
       customcode: String(record.customcode ?? ''),
       observed_at: observedAt,
+      observed_at_source: deviceTimestamp ? 'device' : 'fallback',
       received_at: receivedAt,
     },
   };
@@ -280,7 +292,8 @@ export function normalizeLiveBleFrame(
   const batteryPct = vbattMvToPercent(vbattMv);
   const tempC = frame.temp !== undefined && frame.temp !== null ? Number(frame.temp) : null;
   const advCnt = frame.advCnt !== undefined && frame.advCnt !== null ? Number(frame.advCnt) : null;
-  const observedAt = parseGatewayTimestamp(frame.time, receivedAt);
+  const deviceTimestamp = readDeviceTimestamp(frame.time);
+  const observedAt = deviceTimestamp ?? parseGatewayTimestamp(null, receivedAt);
   const frameType = Number(frame.type ?? 0);
   const uuidStr = frame.uuid ? String(frame.uuid) : null;
   const uuidHint = decodeHexAsciiHint(uuidStr);
@@ -352,6 +365,7 @@ export function normalizeLiveBleFrame(
       refpower: frame.refpower !== undefined && frame.refpower !== null ? Number(frame.refpower) : null,
       data1: frame.data1 ? String(frame.data1) : null,
       observed_at: observedAt,
+      observed_at_source: deviceTimestamp ? 'device' : 'fallback',
       received_at: receivedAt,
     },
   };
@@ -464,6 +478,8 @@ class LiveGatewayClient {
       latencyMs: null,
       dispatchedAt: null,
       receivedAt: null,
+      lastSuccessfulAt: null,
+      latestObservedAt: null,
       recordsFetched: 0,
       recordsIngested: 0,
       recordsDeduplicated: 0,
@@ -645,6 +661,7 @@ class LiveGatewayClient {
     let recordsFetched = 0;
     let recordsIngested = 0;
     let recordsDeduplicated = 0;
+    let latestObservedAt = this.states[key].latestObservedAt;
     let error: string | null = null;
     let rawPayload: unknown = null;
     const latestRecords: Array<NormalizedLiveUhfItem | NormalizedLiveBleItem> = [];
@@ -704,9 +721,13 @@ class LiveGatewayClient {
             } else {
               recordsIngested += 1;
             }
+            if (preview.observed_at_source === 'device' && (!latestObservedAt || preview.observed_at > latestObservedAt)) {
+              latestObservedAt = preview.observed_at;
+            }
             if (latestRecords.length < 60) {
               latestRecords.push({
                 ...preview,
+                received_at: batch.received_at ?? null,
                 ingested: !result.deduplicated,
                 deduplicated: result.deduplicated,
               });
@@ -776,9 +797,13 @@ class LiveGatewayClient {
                 assetsToFuse.add(paired.asset_id);
               }
             }
+            if (preview.observed_at_source === 'device' && (!latestObservedAt || preview.observed_at > latestObservedAt)) {
+              latestObservedAt = preview.observed_at;
+            }
             if (latestRecords.length < 60) {
               latestRecords.push({
                 ...preview,
+                received_at: batch.received_at ?? null,
                 ingested: !result.deduplicated,
                 deduplicated: result.deduplicated,
               });
@@ -830,6 +855,8 @@ class LiveGatewayClient {
       latencyMs,
       dispatchedAt,
       receivedAt: receivedAt ?? prev.receivedAt,
+      lastSuccessfulAt: error === null ? dispatchedAt : prev.lastSuccessfulAt,
+      latestObservedAt,
       recordsFetched,
       recordsIngested,
       recordsDeduplicated,

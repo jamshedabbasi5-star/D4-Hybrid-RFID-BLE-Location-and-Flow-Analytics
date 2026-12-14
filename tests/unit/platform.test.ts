@@ -141,8 +141,14 @@ test('Live gateway normalizers convert UHF positive RSSI and BLE vbatt frames ac
   assert.equal(uhf.input.reader_id, 'RDR-GW-100EHH5323020053');
   assert.equal(uhf.input.antenna_id, 'RDR-GW-100EHH5323020053-ANT2');
   assert.equal(uhf.input.data_source, 'HARDWARE');
+  assert.equal(uhf.preview.observed_at_source, 'device');
   assert.equal(uhf.input.is_simulated, false);
   assert.equal(parseGatewayTimestamp('2026-11-27 13:16:38.768'), '2026-11-27T13:16:38.768Z');
+
+  const receivedAt = '2026-11-27T18:16:43.000Z';
+  const missingDeviceTime = normalizeLiveBleFrame('304A2657BF44', { dmac: 'BC572925C80E', time: 'invalid' }, receivedAt);
+  assert.equal(missingDeviceTime.preview.observed_at_source, 'fallback');
+  assert.equal(missingDeviceTime.preview.observed_at, receivedAt);
 
   assert.equal(vbattMvToPercent(3019), 100);
   assert.equal(vbattMvToPercent(2500), 50);
@@ -204,6 +210,16 @@ test('Live gateway client fetches, ingests as HARDWARE, and dispatches results',
     assert.equal(syncRes.results[0].recordsIngested, 1);
     assert.equal(syncRes.results[1].ok, true);
     assert.equal(syncRes.results[1].recordsIngested, 1);
+    const bleState = syncRes.results[1];
+    assert.equal(bleState.lastSuccessfulAt, bleState.dispatchedAt);
+    assert.equal(bleState.latestObservedAt, '2026-11-27T18:20:00.500Z');
+    assert.equal(bleState.receivedAt, '2026-11-27T18:20:01+00:00');
+
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    const failed = await liveGatewayClient.syncEndpoints(['ble_latest']);
+    assert.equal(failed.results[0].ok, false);
+    assert.equal(failed.results[0].lastSuccessfulAt, bleState.lastSuccessfulAt);
+    assert.equal(failed.results[0].latestObservedAt, bleState.latestObservedAt);
 
     const hwRfid = db.prepare("SELECT data_source, is_simulated, rssi FROM rfid_raw_observations WHERE epc = '000000000000000000000999'").get() as {
       data_source: string;

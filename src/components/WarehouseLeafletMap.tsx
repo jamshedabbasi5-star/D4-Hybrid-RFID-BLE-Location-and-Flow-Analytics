@@ -1,3 +1,4 @@
+import { percentageStatus } from './metricColors';
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Maximize2, Plus, Settings2, X } from 'lucide-react';
@@ -343,10 +344,12 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
         const label = element?.querySelector('.warehouse-selected-label');
         if (label) label.textContent = a.code;
       });
+      const confidence = Math.round(a.location_confidence * 100);
+      const confidenceStatus = percentageStatus(confidence, 'confidence');
       marker.bindTooltip(
         `<strong>${a.code} · ${a.name}</strong><br/>Zone: ${a.zone_name ?? a.current_zone_id}<br/>State: ${
           a.movement_state
-        } (${a.speed_mps.toFixed(2)} m/s)<br/>Confidence: ${(a.location_confidence * 100).toFixed(0)}% · ±${
+        } (${a.speed_mps.toFixed(2)} m/s)<br/>Confidence: <strong style="color:${confidenceStatus.fill}">${confidence}% · ${confidenceStatus.label}</strong> · ±${
           a.position_uncertainty_m
         }m`,
         { className: 'warehouse-tooltip' }

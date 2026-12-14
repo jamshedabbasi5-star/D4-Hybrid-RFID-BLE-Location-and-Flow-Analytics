@@ -1,5 +1,7 @@
+import { chartColors, chartTick, percentageStatus } from "./metricColors";
+import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { RefreshCw } from 'lucide-react';
 import { apiFetch } from '../services/api';
 
@@ -104,7 +106,7 @@ export const FlowAndCongestionView: React.FC<{
                       {t.predicted_next_zones.slice(0, 2).map((p) => (
                         <div key={p.zone_id} className="flex items-center gap-2 font-mono tabular-nums">
                           <span className="text-slate-900 font-medium">{p.zone_name}</span>
-                          <span className="text-sky-700">{(p.probability * 100).toFixed(0)}%</span>
+                          <PercentageBadge value={p.probability * 100} metric="risk" />
                           <span className="text-slate-400">ETA {p.eta_seconds}s</span>
                         </div>
                       ))}
@@ -137,11 +139,11 @@ export const FlowAndCongestionView: React.FC<{
           <div className="h-56">
             {avgDwellByZone.length === 0 ? <p className="text-sm text-slate-600">No dwell history available yet.</p> : <ResponsiveContainer width="100%" height="100%">
               <BarChart data={avgDwellByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} />
+                <XAxis dataKey="zone_name" tick={chartTick} />
+                <YAxis tick={chartTick} />
                 <Tooltip />
-                <Bar dataKey="avg_dwell_sec" name="Avg Dwell (s)" fill="#dc500c" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="avg_dwell_sec" name="Avg Dwell (s)" fill={chartColors.duration} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>}
           </div>
@@ -149,6 +151,14 @@ export const FlowAndCongestionView: React.FC<{
 
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-4">
           <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">5-Minute Congestion Risk by Zone (%)</h3>
+          <div aria-label="Congestion risk ranges" className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            {[{ value: 0, range: "0–44%" }, { value: 45, range: "45–69%" }, { value: 70, range: "70–100%" }].map(({ value, range }) => {
+              const status = percentageStatus(value, "risk");
+              return <span key={value} className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ backgroundColor: status.fill }} /> {status.label} {range}
+              </span>;
+            })}
+          </div>
           <div className="h-56">
             {forecasts.length === 0 ? <p className="text-sm text-slate-600">{loading ? 'Loading zone risk…' : forecastError ? 'Zone risk is unavailable.' : 'No zones have a forecast yet.'}</p> : <ResponsiveContainer width="100%" height="100%">
               <BarChart
@@ -158,11 +168,13 @@ export const FlowAndCongestionView: React.FC<{
                 }))}
                 margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="zone" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#475569' }} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} />
+                <XAxis dataKey="zone" tick={chartTick} />
+                <YAxis domain={[0, 100]} tick={chartTick} />
                 <Tooltip />
-                <Bar dataKey="probability_pct" name="Congestion Prob (%)" fill="#d97706" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="probability_pct" name="Congestion Prob (%)" fill={percentageStatus(0, "risk").fill} radius={[4, 4, 0, 0]}>
+                  {forecasts.map((forecast) => <Cell key={forecast.zone_id} fill={percentageStatus(Math.round(forecast.congestion_probability * 100), "risk").fill} />)}
+                </Bar>
               </BarChart>
             </ResponsiveContainer>}
           </div>
@@ -194,9 +206,7 @@ export const FlowAndCongestionView: React.FC<{
                 </td>
                 <td className="py-2.5 px-4 text-right font-mono tabular-nums">{f.predicted_carts}</td>
                 <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold">
-                  <span className={f.congestion_probability >= 0.7 ? 'text-red-700' : f.congestion_probability >= 0.45 ? 'text-amber-700' : 'text-emerald-700'}>
-                    {(f.congestion_probability * 100).toFixed(0)}%
-                  </span>
+                  <PercentageBadge value={f.congestion_probability * 100} metric="risk" />
                 </td>
                 <td className="py-2.5 px-4 font-mono text-slate-600">
                   {f.contributing_assets.length > 0 ? f.contributing_assets.join(', ') : 'None'}

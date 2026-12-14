@@ -1,5 +1,6 @@
+import { chartColors, chartTick, exceptionColor } from "./metricColors";
 import React from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AlertTriangle, Radio } from 'lucide-react';
 import { WarehouseLeafletMap } from './WarehouseLeafletMap';
 import type {
@@ -162,12 +163,13 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
         <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+              <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} />
+              <XAxis dataKey="zone_name" tick={chartTick} />
+              <YAxis tick={chartTick} />
               <Tooltip />
-              <Bar dataKey="item_count" name="Tagged Items" fill="#dc500c" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              <Bar dataKey="item_count" name="Observed items" fill={chartColors.volume} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="misplaced_count" name="Misplaced" fill={exceptionColor} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
