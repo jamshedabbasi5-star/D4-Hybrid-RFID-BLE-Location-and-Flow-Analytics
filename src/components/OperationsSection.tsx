@@ -1,3 +1,4 @@
+import { deviceLabel } from '../services/deviceLabels';
 import { GatewayTimestamp } from './GatewayTimestamp';
 import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
@@ -278,11 +279,11 @@ export const DevicesAndRegistryView: React.FC<{
         <div className="space-y-4">
           <form onSubmit={(event) => registerDevice(event, 'reader')} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
             <div>
-              <label htmlFor="reader-name" className="block text-xs font-medium text-slate-700 mb-1">Reader Name</label>
+              <label htmlFor="reader-name" className="block text-xs font-medium text-slate-700 mb-1">Registered name</label>
               <input
                 id="reader-name"
                 required
-                placeholder="Impinj R700 · Bay C"
+                placeholder="UHF RFID reader · Storage Zone A"
                 value={rdrName}
                 onChange={(e) => setRdrName(e.target.value)}
                 className="px-3 py-1.5 text-xs border border-slate-300 rounded-md w-56"
@@ -308,7 +309,7 @@ export const DevicesAndRegistryView: React.FC<{
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="py-2.5 px-4 font-medium">Reader ID</th>
-                  <th className="py-2.5 px-4 font-medium">Name / Vendor</th>
+                  <th className="py-2.5 px-4 font-medium">Device / Zone</th>
                   <th className="py-2.5 px-4 font-medium">Protocol / IP</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
                   <th className="py-2.5 px-4 font-medium text-right">Last Heartbeat</th>
@@ -319,8 +320,7 @@ export const DevicesAndRegistryView: React.FC<{
                   <tr key={r.id}>
                     <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{r.id}</td>
                     <td className="py-2.5 px-4">
-                      <div className="font-medium text-slate-900">{r.name}</div>
-                      <div className="text-slate-500">{r.vendor} · Zone {r.zone_id}</div>
+                      <div className="font-medium text-slate-900">{deviceLabel('reader', r, zones)}</div>
                     </td>
                     <td className="py-2.5 px-4 font-mono text-slate-700">
                       {r.protocol} · {r.ip_address}:{r.port}
@@ -346,11 +346,11 @@ export const DevicesAndRegistryView: React.FC<{
         <div className="space-y-6">
           <form onSubmit={(event) => registerDevice(event, 'gateway')} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end gap-3">
             <div>
-              <label htmlFor="gateway-name" className="block text-xs font-medium text-slate-700 mb-1">Gateway Name</label>
+              <label htmlFor="gateway-name" className="block text-xs font-medium text-slate-700 mb-1">Registered name</label>
               <input
                 id="gateway-name"
                 required
-                placeholder="Rigado Cascade · Receiving"
+                placeholder="BLE gateway · Receiving"
                 value={gwName}
                 onChange={(e) => setGwName(e.target.value)}
                 className="px-3 py-1.5 text-xs border border-slate-300 rounded-md w-56"
@@ -377,7 +377,7 @@ export const DevicesAndRegistryView: React.FC<{
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="py-2 px-4 font-medium">Gateway ID</th>
-                  <th className="py-2 px-4 font-medium">Name / Vendor</th>
+                  <th className="py-2 px-4 font-medium">Device / Zone</th>
                   <th className="py-2 px-4 font-medium">Ingest</th>
                   <th className="py-2 px-4 font-medium text-right">Packet Loss</th>
                   <th className="py-2 px-4 font-medium">Status</th>
@@ -388,7 +388,7 @@ export const DevicesAndRegistryView: React.FC<{
                 {gateways.map((g) => (
                   <tr key={g.id}>
                     <td className="py-2 px-4 font-mono font-semibold text-slate-900">{g.id}</td>
-                    <td className="py-2 px-4">{g.name} ({g.vendor})</td>
+                    <td className="py-2 px-4">{deviceLabel('gateway', g, zones)}</td>
                     <td className="py-2 px-4 font-mono">{g.ingest_protocol} · {g.mac_address}</td>
                     <td className="py-2 px-4 text-right font-mono tabular-nums"><PercentageBadge value={g.packet_loss_rate * 100} metric="loss" digits={1} /></td>
                     <td className="py-2 px-4">
@@ -483,7 +483,7 @@ export const DevicesAndRegistryView: React.FC<{
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="py-2.5 px-4 font-medium">Anchor ID</th>
-                  <th className="py-2.5 px-4 font-medium">Name / Network</th>
+                  <th className="py-2.5 px-4 font-medium">Device / Network</th>
                   <th className="py-2.5 px-4 font-medium text-right">Coordinates (X, Y, Z)</th>
                   <th className="py-2.5 px-4 font-medium text-right">Calib Error</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
@@ -495,7 +495,7 @@ export const DevicesAndRegistryView: React.FC<{
                   <tr key={anc.id}>
                     <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{anc.id}</td>
                     <td className="py-2.5 px-4">
-                      <div>{anc.name}</div>
+                      <div>{deviceLabel('anchor', anc, zones)}</div>
                       <div className="font-mono text-slate-500">{anc.network_address}</div>
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums">

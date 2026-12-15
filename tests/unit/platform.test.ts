@@ -1,3 +1,4 @@
+import { deviceLabel } from '../../src/services/deviceLabels.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeDatabase, db } from '../../server/db.ts';
@@ -26,6 +27,17 @@ import {
 } from '../../server/collectors/liveGatewayClient.ts';
 
 initializeDatabase();
+
+test('device labels use the assigned zone and can distinguish units of the same type', () => {
+  const zones = [{ id: 'Z-BAYA', name: 'Storage Zone A' }];
+  const firstReader = { id: 'RDR-BAY-A', zone_id: 'Z-BAYA', name: 'Impinj Speedway R420' };
+  const secondReader = { id: 'RDR-BAY-A-2', zone_id: 'Z-BAYA', name: 'Zebra FX9600' };
+  assert.equal(deviceLabel('reader', firstReader, zones), 'UHF RFID reader · Storage Zone A');
+  assert.equal(deviceLabel('reader', secondReader, zones, true), 'UHF RFID reader · Storage Zone A (RDR-BAY-A-2)');
+  assert.notEqual(deviceLabel('reader', firstReader, zones, true), deviceLabel('reader', secondReader, zones, true));
+  assert.equal(deviceLabel('gateway', { id: 'GW-LIVE-123', zone_id: null }, zones), 'Live BLE gateway · GW-LIVE-123');
+  assert.equal(deviceLabel('anchor', { id: 'AOA-NW-01', zone_id: 'Z-BAYA' }, zones), 'AoA anchor · Storage Zone A');
+});
 
 test('RFID LLRP adapter normalizes payload and deduplicates rapid reads', () => {
   const ts = new Date().toISOString();

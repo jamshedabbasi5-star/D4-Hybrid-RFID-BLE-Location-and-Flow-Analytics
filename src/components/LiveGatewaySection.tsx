@@ -622,7 +622,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                     const sigQuality = row.signal_quality ?? deriveSignalQuality(row.rssi_dbm);
                     const frameLabel =
                       row.frame_label ??
-                      (row.frame_type === 4 ? 'iBeacon' : row.frame_type === 8 ? 'KKM Sensor' : 'BLE Adv');
+                      (row.frame_type === 4 ? 'Beacon advertisement' : row.frame_type === 8 ? 'Sensor telemetry' : 'BLE advertisement');
                     const decodedText =
                       row.decoded_info ??
                       (row.major_id !== null

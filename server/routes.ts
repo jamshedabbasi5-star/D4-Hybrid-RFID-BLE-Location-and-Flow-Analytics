@@ -1,3 +1,4 @@
+import { deviceLabel, type DeviceKind } from '../src/services/deviceLabels.js';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db, writeAuditLog } from './db.js';
@@ -262,7 +263,7 @@ apiRouter.post('/rfid/readers', requireAuth, requireRole('Admin', 'Supervisor'),
   db.prepare(
     `INSERT INTO rfid_readers (id, warehouse_id, name, vendor, protocol, ip_address, port, zone_id, x, y, status, supports_phase, supports_doppler, last_heartbeat, config_json)
      VALUES (?, 'WH-NORTH-01', ?, ?, ?, ?, ?, ?, ?, ?, 'ONLINE', ?, ?, ?, '{}')`
-  ).run(id, name, vendor || 'Impinj', protocol, ip_address, Number(port), zone_id, Number(x), Number(y), supports_phase ? 1 : 0, supports_doppler ? 1 : 0, now);
+  ).run(id, name, vendor || 'Unspecified', protocol, ip_address, Number(port), zone_id, Number(x), Number(y), supports_phase ? 1 : 0, supports_doppler ? 1 : 0, now);
   db.prepare(
     `INSERT INTO rfid_antennas (id, reader_id, port_number, zone_id, rack_id, tx_power_dbm, azimuth_deg, status, read_count)
      VALUES (?, ?, 1, ?, NULL, 28.5, 0, 'ACTIVE', 0)`
@@ -299,7 +300,7 @@ apiRouter.post('/ble/gateways', requireAuth, requireRole('Admin', 'Supervisor'),
   db.prepare(
     `INSERT INTO ble_gateways (id, warehouse_id, name, vendor, ingest_protocol, mac_address, zone_id, x, y, status, last_seen, packet_loss_rate)
      VALUES (?, 'WH-NORTH-01', ?, ?, ?, ?, ?, ?, ?, 'ONLINE', ?, 0.01)`
-  ).run(id, name, vendor || 'Cassia Networks', ingest_protocol, mac_address, zone_id, Number(x), Number(y), new Date().toISOString());
+  ).run(id, name, vendor || 'Unspecified', ingest_protocol, mac_address, zone_id, Number(x), Number(y), new Date().toISOString());
   writeAuditLog(req.user!.email, req.user!.role, 'REGISTER_BLE_GATEWAY', 'BLE_GATEWAY', id, { mac_address });
   res.status(201).json({ id });
 });
@@ -919,13 +920,21 @@ apiRouter.get('/reports', requireAuth, (req, res) => {
         )
         .all();
       break;
-    case 'device_health':
-      rows = [
-        ...db.prepare("SELECT 'RFID_READER' as kind, id, name, status, last_heartbeat as last_seen FROM rfid_readers").all(),
-        ...db.prepare("SELECT 'BLE_GATEWAY' as kind, id, name, status, last_seen FROM ble_gateways").all(),
-        ...db.prepare("SELECT 'AOA_ANCHOR' as kind, id, name, status, last_seen FROM aoa_anchors").all(),
-      ];
+    case 'device_health': {
+      const zones = db.prepare('SELECT id, name FROM warehouse_zones').all() as { id: string; name: string }[];
+      const kinds = { RFID_READER: 'reader', BLE_GATEWAY: 'gateway', AOA_ANCHOR: 'anchor' } satisfies Record<string, DeviceKind>;
+      const devices = db.prepare(`
+        SELECT 'RFID_READER' AS kind, id, zone_id, status, last_heartbeat AS last_seen FROM rfid_readers
+        UNION ALL
+        SELECT 'BLE_GATEWAY', id, zone_id, status, last_seen FROM ble_gateways
+        UNION ALL
+        SELECT 'AOA_ANCHOR', id, zone_id, status, last_seen FROM aoa_anchors
+      `).all() as { kind: keyof typeof kinds; id: string; zone_id: string | null; status: string; last_seen: string }[];
+      rows = devices.map(({ kind, id, zone_id, status, last_seen }) => ({
+        kind, id, name: deviceLabel(kinds[kind], { id, zone_id }, zones), status, last_seen,
+      }));
       break;
+    }
     case 'ai_performance':
       rows = db.prepare('SELECT id, operator_email, model_version, ground_truth_count, metrics_json, baseline_metrics_json, signoff_status, created_at FROM test_runs ORDER BY created_at DESC').all();
       break;

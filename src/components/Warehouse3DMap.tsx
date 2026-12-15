@@ -1,3 +1,4 @@
+import { deviceLabel, deviceTypeLabels, type DeviceKind } from '../services/deviceLabels';
 import { GatewayTimestamp } from './GatewayTimestamp';
 import { alertSeverity, mapAlertLocations } from './warehouseAlerts';
 import { PercentageBadge } from './PercentageBadge';
@@ -30,12 +31,11 @@ interface Props {
 }
 
 const DEVICE_KINDS = {
-  reader: { label: 'UHF RFID reader', filter: 'UHF RFID', role: 'Reads nearby inventory tags', explanation: 'Logs when a tag passes within range. Use its zone to identify where the read occurred.', icon: Radio, color: '#1d5d9b', badge: 'bg-blue-700 text-white', tint: 'border-blue-200 bg-blue-50 text-blue-950' },
-  gateway: { label: 'BLE gateway', filter: 'BLE', role: 'Receives cart beacon signals', explanation: 'Receives signals from BLE beacons on carts and equipment. Signal observations help estimate the asset’s zone.', icon: Bluetooth, color: '#126950', badge: 'bg-emerald-800 text-white', tint: 'border-emerald-200 bg-emerald-50 text-emerald-950' },
-  anchor: { label: 'AoA anchor', filter: 'AoA', role: 'Measures signal direction', explanation: 'Measures the angle of arrival of compatible Bluetooth signals. Calibrated anchors help the system estimate asset positions.', icon: Triangle, color: '#6335a5', badge: 'bg-violet-800 text-white', tint: 'border-violet-200 bg-violet-50 text-violet-950' },
+  reader: { label: deviceTypeLabels.reader, filter: 'UHF RFID', role: 'Reads nearby inventory tags', explanation: 'Logs when a tag passes within range. Use its zone to identify where the read occurred.', icon: Radio, color: '#1d5d9b', badge: 'bg-blue-700 text-white', tint: 'border-blue-200 bg-blue-50 text-blue-950' },
+  gateway: { label: deviceTypeLabels.gateway, filter: 'BLE', role: 'Receives cart beacon signals', explanation: 'Receives signals from BLE beacons on carts and equipment. Signal observations help estimate the asset’s zone.', icon: Bluetooth, color: '#126950', badge: 'bg-emerald-800 text-white', tint: 'border-emerald-200 bg-emerald-50 text-emerald-950' },
+  anchor: { label: deviceTypeLabels.anchor, filter: 'AoA', role: 'Measures signal direction', explanation: 'Measures the angle of arrival of compatible Bluetooth signals. Calibrated anchors help the system estimate asset positions.', icon: Triangle, color: '#6335a5', badge: 'bg-violet-800 text-white', tint: 'border-violet-200 bg-violet-50 text-violet-950' },
 };
 
-type DeviceKind = keyof typeof DEVICE_KINDS;
 const DEVICE_KIND_ORDER: DeviceKind[] = ['reader', 'gateway', 'anchor'];
 
 type Device =
@@ -500,15 +500,16 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
         <div ref={deviceLabels} className="pointer-events-none absolute inset-0">
           {showDevices && visibleDevices.map(({ device }) => {
             const style = DEVICE_KINDS[device.kind];
+            const label = deviceLabel(device.kind, device, zones, true);
             const active = deviceKey(device) === selectedDeviceId;
             const offset = device.kind === 'reader' ? '-8px' : device.kind === 'gateway' ? '8px' : '0px';
             return <button type="button" key={deviceKey(device)} hidden
-              aria-label={style.label + ': ' + device.name} aria-pressed={active} title={device.name}
+              aria-label={label} aria-pressed={active} title={label}
               onClick={() => setSelectedDeviceId(active ? null : deviceKey(device))}
               style={{ marginLeft: offset }}
               className={'pointer-events-auto absolute grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white shadow-md hover:z-10 focus-visible:z-10 ' + style.badge + (active ? ' z-10 ring-2 ring-slate-700' : '')}>
               <style.icon className="size-3.5" aria-hidden="true" />
-              {active && <span className="pointer-events-none absolute bottom-full left-1/2 mb-1 max-w-40 -translate-x-1/2 truncate rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white shadow-sm" aria-hidden="true">{device.name}</span>}
+              {active && <span className="pointer-events-none absolute bottom-full left-1/2 mb-1 max-w-40 -translate-x-1/2 truncate rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white shadow-sm" aria-hidden="true">{deviceLabel(device.kind, device, zones)}</span>}
             </button>;
           })}
         </div>
@@ -557,16 +558,16 @@ export default function Warehouse3DMap({ warehouse, zones, racks, assets, reader
             <span role="status" className="text-xs text-slate-600">{visibleDevices.length} shown</span>
           </div>
           <label className="grid gap-1 text-xs font-semibold">Inspect device
-            <select value={selectedDevice ? deviceKey(selectedDevice) : ''} onChange={(event) => setSelectedDeviceId(event.target.value || null)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+            <select value={selectedDevice ? deviceKey(selectedDevice) : ''} onChange={(event) => setSelectedDeviceId(event.target.value || null)} className="w-full min-w-0 truncate rounded-lg border border-slate-300 bg-white px-2 py-1.5">
               <option value="">Select a device</option>
-              {visibleDevices.map(({ device }) => <option key={deviceKey(device)} value={deviceKey(device)}>{device.name}</option>)}
+              {visibleDevices.map(({ device }) => <option key={deviceKey(device)} value={deviceKey(device)}>{deviceLabel(device.kind, device, zones, true)}</option>)}
             </select>
           </label>
           {!visibleDevices.length && <p role="status" className="text-xs text-slate-600">No mapped devices in this view.</p>}
         </div>}
         {selectedDevice ? <div className="space-y-2 rounded-lg border border-slate-200 p-3">
           <div className={'rounded-lg border px-2.5 py-2 text-xs font-semibold ' + DEVICE_KINDS[selectedDevice.kind].tint}>{DEVICE_KINDS[selectedDevice.kind].label}</div>
-          <h3 className="break-words font-semibold">{selectedDevice.name}</h3>
+          <h3 className="break-words font-semibold">{deviceLabel(selectedDevice.kind, selectedDevice, zones)}</h3>
           <p className="text-xs leading-relaxed text-slate-600">{DEVICE_KINDS[selectedDevice.kind].explanation}</p>
           <dl className="space-y-2 text-xs">
             <div><dt className="text-slate-600">Status</dt><dd className={selectedDevice.status === 'ONLINE' ? 'font-semibold text-emerald-800' : 'font-semibold text-slate-800'}>{deviceStatus}</dd></div>

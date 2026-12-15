@@ -1,3 +1,4 @@
+import { deviceLabel } from '../services/deviceLabels';
 import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -37,8 +38,8 @@ export const SimulationLabView: React.FC<{
     asset: assets.map((asset) => ({ id: asset.id, label: asset.code + ' · ' + asset.name })),
     zone: zones.map((zone) => ({ id: zone.id, label: zone.code + ' · ' + zone.name })),
     item: inventory.map((item) => ({ id: item.id, label: item.id + ' · ' + item.sku_code })),
-    reader: readers.map((reader) => ({ id: reader.id, label: reader.name + ' · ' + reader.status })),
-    gateway: gateways.map((gateway) => ({ id: gateway.id, label: gateway.name + ' · ' + gateway.status })),
+    reader: readers.map((reader) => ({ id: reader.id, label: deviceLabel('reader', reader, zones, true) + ' · ' + reader.status })),
+    gateway: gateways.map((gateway) => ({ id: gateway.id, label: deviceLabel('gateway', gateway, zones, true) + ' · ' + gateway.status })),
   };
   const labels = { asset: 'Target cart or tote', zone: 'Target zone', item: 'Target RFID item', reader: 'Target RFID reader', gateway: 'Target BLE gateway' };
   const getTarget = (target: ScenarioTarget) => {

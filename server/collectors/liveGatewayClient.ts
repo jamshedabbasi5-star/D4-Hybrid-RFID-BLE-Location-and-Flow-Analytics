@@ -207,8 +207,8 @@ export function classifySignalQuality(rssiDbm: number): 'Excellent' | 'Good' | '
 
 export function classifyEpcScheme(epc: string): string {
   if (/^303[0-9A-F]/i.test(epc)) return 'GS1 SGTIN-96';
-  if (/^E280/i.test(epc)) return 'Impinj Monza EPC';
-  if (/^E200/i.test(epc)) return 'Alien Higgs EPC';
+  if (/^E280/i.test(epc)) return 'E280-series UHF tag';
+  if (/^E200/i.test(epc)) return 'E200-series UHF tag';
   if (/^0{12,}/.test(epc)) return `Short ID (#${epc.replace(/^0+/, '') || '0'})`;
   return 'RAIN EPC Gen2';
 }
@@ -299,11 +299,11 @@ export function normalizeLiveBleFrame(
   const uuidHint = decodeHexAsciiHint(uuidStr);
   const frameLabel =
     frameType === 4
-      ? 'iBeacon'
+      ? 'Beacon advertisement'
       : frameType === 8
-        ? 'KKM Sensor'
+        ? 'Sensor telemetry'
         : frameType === 32
-          ? 'BLE Adv'
+          ? 'BLE advertisement'
           : `Type ${frameType}`;
 
   let decodedInfo = 'Advertisement Frame';
@@ -317,9 +317,9 @@ export function normalizeLiveBleFrame(
     decodedInfo = parts.join(' · ') || 'Sensor Telemetry';
   } else if (frame.data1) {
     const data1 = String(frame.data1);
-    if (data1.startsWith('1EFF0600')) decodedInfo = 'Windows/Nearby Beacon Adv';
+    if (data1.startsWith('1EFF0600')) decodedInfo = 'Nearby device advertisement';
     else if (data1.startsWith('0201021616F1FC')) decodedInfo = 'Sensor Tag Service (0xFCF1)';
-    else if (data1.startsWith('02011A')) decodedInfo = 'Apple/Wearable Proximity Adv';
+    else if (data1.startsWith('02011A')) decodedInfo = 'Proximity advertisement';
     else decodedInfo = `Raw Adv (${data1.length / 2} bytes)`;
   }
 
