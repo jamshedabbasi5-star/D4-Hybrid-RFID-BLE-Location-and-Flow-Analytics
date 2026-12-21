@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "AIOT_DB_PATH=:memory: tsx --test tests/unit/platform.test.ts"
+    "test": "node --import ./tests/setup.mjs --test tests/unit/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -385,8 +385,8 @@ function ensureLiveRfidReaderAndAntenna(serialno: string, antPort: number): { re
   const now = new Date().toISOString();
   const zoneId = getDefaultZoneId('Z-RCV');
 
-  const existingReader = db.prepare('SELECT id, status FROM rfid_readers WHERE id = ?').get(readerId) as
-    | { id: string; status: string }
+  const existingReader = db.prepare('SELECT id, status, zone_id FROM rfid_readers WHERE id = ?').get(readerId) as
+    | { id: string; status: string; zone_id:string }
     | undefined;
   if (!existingReader) {
     db.prepare(
@@ -402,7 +402,7 @@ function ensureLiveRfidReaderAndAntenna(serialno: string, antPort: number): { re
     db.prepare(
       `INSERT INTO rfid_antennas (id, reader_id, port_number, zone_id, rack_id, tx_power_dbm, azimuth_deg, status, read_count)
        VALUES (?, ?, ?, ?, NULL, 30.0, 0, 'ACTIVE', 0)`
-    ).run(antennaId, readerId, antPort, zoneId);
+    ).run(antennaId, readerId, antPort, existingReader?.zone_id ?? zoneId);
   }
 
   return { readerId, antennaId };

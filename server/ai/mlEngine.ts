@@ -154,22 +154,9 @@ export function predictAssetTrajectories(): TrajectoryPrediction[] {
     const zScore = Number(((a.dwell_seconds - meanDwell) / stdDwell).toFixed(2));
     const isAbnormalDwell = zScore > 2.0 || (curZ === 'Z-AISLE' && a.dwell_seconds > 60);
 
-    // Check recent transition for unexpected route deviation (e.g. entering restricted zone)
-    const routeDeviation = curZ === 'Z-HAZ';
-    if (routeDeviation) {
-      createAlertIfNew({
-        category: 'UNUSUAL_ROUTE',
-        severity: 'CRITICAL',
-        related_entity_type: 'ASSET',
-        related_entity_id: a.id,
-        zone_id: curZ,
-        location_label: zoneNameMap.get(curZ) ?? curZ,
-        ai_confidence: 0.94,
-        evidence: `${a.code} entered restricted zone ${zoneNameMap.get(curZ) ?? curZ} outside normal picking sequence.`,
-        recommended_action: 'Verify operator authorization for ESD/Hazmat cage entry.',
-        is_simulated: a.data_source === 'SIMULATOR',
-      });
-    }
+    // Detection runs once per actual transition, with route exceptions.
+    const routeDeviation = !!db.prepare(`SELECT 1 FROM alerts WHERE category='UNUSUAL_ROUTE'
+      AND related_entity_id=? AND zone_id=? AND status IN ('OPEN','ACKNOWLEDGED','INVESTIGATING')`).get(a.id,curZ);
 
     return {
       asset_id: a.id,

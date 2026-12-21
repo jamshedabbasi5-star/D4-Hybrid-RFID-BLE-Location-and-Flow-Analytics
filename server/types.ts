@@ -35,6 +35,8 @@ export type AlertCategory =
   | 'OFFLINE_BLE_GATEWAY'
   | 'STALE_OBSERVATIONS'
   | 'IDENTITY_MISMATCH'
+  | 'SENSOR_QUALITY'
+  | 'INCOMPLETE_TRANSFER'
   | 'LOW_LOCATION_CONFIDENCE';
 
 export interface Warehouse {
@@ -217,7 +219,7 @@ export interface InventoryItem {
   observed_bin_id: string | null;
   observed_zone_id: string | null;
   associated_asset_id: string | null;
-  status: 'IN_EXPECTED_BIN' | 'MISPLACED' | 'IN_TRANSIT' | 'MISSING' | 'UNEXPECTED_SHELF';
+  status: 'IN_EXPECTED_BIN' | 'MISPLACED' | 'IN_TRANSIT' | 'MISSING' | 'UNEXPECTED_SHELF' | 'DELIVERED';
   last_rssi: number | null;
   last_reader_id: string | null;
   last_antenna_id: string | null;
@@ -266,7 +268,7 @@ export interface IdentityAssociation {
   inventory_item_id: string;
   asset_id: string;
   confidence: number;
-  status: 'CONFIRMED' | 'NEEDS_VERIFICATION' | 'REJECTED';
+  status: 'SUSPECTED' | 'PROBABLE' | 'CONFIRMED' | 'NEEDS_VERIFICATION' | 'REJECTED' | 'EXPIRED';
   evidence_json: string;
   created_at: string;
   updated_at: string;

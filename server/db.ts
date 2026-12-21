@@ -520,6 +520,23 @@ export function initializeDatabase(): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS transfer_evidence (
+      mapping_id TEXT PRIMARY KEY REFERENCES identity_mappings(id) ON DELETE CASCADE,
+      pickup_at TEXT NOT NULL, origin_zone TEXT NOT NULL, destination_zone TEXT,
+      resolution TEXT, is_simulated INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS route_permissions (
+      asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+      from_zone TEXT NOT NULL, to_zone TEXT NOT NULL, expires_at TEXT NOT NULL,
+      reason TEXT NOT NULL, PRIMARY KEY(asset_id, from_zone, to_zone)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fusion_asset_time ON sensor_fusion_results(asset_id,is_simulated,computed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mapping_item ON identity_mappings(inventory_item_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_fusion_window ON sensor_fusion_results(zone_id,is_simulated,computed_at);
+    CREATE INDEX IF NOT EXISTS idx_rfid_item ON rfid_raw_observations(epc,is_simulated,observed_at);
+    CREATE INDEX IF NOT EXISTS idx_rfid_port ON rfid_raw_observations(antenna_id,is_simulated,observed_at);
+    CREATE INDEX IF NOT EXISTS idx_ble_window ON ble_raw_observations(beacon_id,is_simulated,observed_at);
+    CREATE INDEX IF NOT EXISTS idx_aoa_window ON aoa_measurements(beacon_id,is_simulated,observed_at);
     CREATE INDEX IF NOT EXISTS idx_rfid_obs_ts ON rfid_raw_observations(observed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ble_obs_ts ON ble_raw_observations(observed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_canonical_ts ON canonical_events(event_ts DESC);
@@ -528,6 +545,11 @@ export function initializeDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_transitions_session ON zone_transitions(session_id, transition_ts);
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('inventory_items') WHERE name='data_source'").get()) {
+    db.exec(`ALTER TABLE inventory_items ADD COLUMN data_source TEXT NOT NULL DEFAULT 'HARDWARE';
+      UPDATE inventory_items SET data_source='SIMULATOR'
+      WHERE id GLOB 'INV-[0-9][0-9][0-9]' AND epc LIKE '3034257BF468D4800000%';`);
+  }
   seedInitialData();
 }
 
@@ -765,8 +787,8 @@ export function seedSampleWarehouse(): void {
 
   // 48 RFID-tagged Inventory Items (3 per bin across 16 bins)
   const insItem = db.prepare(
-    `INSERT INTO inventory_items (id, epc, sku_id, warehouse_id, expected_bin_id, expected_zone_id, observed_bin_id, observed_zone_id, associated_asset_id, status, last_rssi, last_reader_id, last_antenna_id, last_seen, occluded)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'IN_EXPECTED_BIN', ?, ?, ?, ?, 0)`
+    `INSERT INTO inventory_items (id, epc, sku_id, warehouse_id, expected_bin_id, expected_zone_id, observed_bin_id, observed_zone_id, associated_asset_id, status, last_rssi, last_reader_id, last_antenna_id, last_seen, occluded, data_source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'IN_EXPECTED_BIN', ?, ?, ?, ?, 0, 'SIMULATOR')`
   );
   let tagSeq = 1;
   for (const bin of binList) {

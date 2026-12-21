@@ -8,7 +8,7 @@ import type { Asset, BleGateway, InventoryItem, RfidReader, WarehouseZone } from
 
 const SCENARIOS = {
   MOVE_CART: { label: 'Move cart to zone', targets: ['asset', 'zone'] },
-  TRANSFER_CARTON: { label: 'Transfer carton to cart', targets: ['asset', 'item'] },
+  TRANSFER_CARTON: { label: 'Observe a shelf pickup and handoff', targets: ['asset', 'item'] },
   MISPLACE_ITEM: { label: 'Misplace item in wrong storage zone', targets: ['item', 'zone'] },
   DWELL_ANOMALY: { label: 'Trigger dwell anomaly', targets: ['asset'] },
   AISLE_CONGESTION: { label: 'Introduce aisle congestion', targets: [] },

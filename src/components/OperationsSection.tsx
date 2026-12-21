@@ -164,7 +164,7 @@ export const DevicesAndRegistryView: React.FC<{
 }> = ({ warehouse, zones, readers, gateways, anchors, beacons, assets, onRefresh }) => {
   const [subTab, setSubTab] = useState<'rfid' | 'ble' | 'aoa' | 'identity'>('rfid');
   const [mappings, setMappings] = useState<
-    Array<{ id: string; epc: string; asset_code: string; sku_code: string; confidence: number; status: string; evidence_json: string; updated_at: string }>
+    Array<{ id: string; epc: string; asset_code: string; sku_code: string; confidence: number; status: string; evidence_json: string; updated_at: string; pickup_at?: string; resolution?: string; is_simulated?: number; destination_zone?: string }>
   >([]);
   const [msg, setMsg] = useState('');
   const [registerError, setRegisterError] = useState('');
@@ -184,7 +184,10 @@ export const DevicesAndRegistryView: React.FC<{
   };
 
   useEffect(() => {
+    if (subTab !== 'identity') return;
     loadMappings();
+    const timer = window.setInterval(loadMappings, 5000);
+    return () => window.clearInterval(timer);
   }, [subTab]);
 
   const switchPositioningMode = async (mode: PositioningMode) => {
@@ -222,21 +225,61 @@ export const DevicesAndRegistryView: React.FC<{
   };
 
   const handlePairBeacon = async (beaconId: string, assetId: string) => {
-    await apiFetch(`/ble/beacons/${beaconId}/pair`, {
-      method: 'POST',
-      body: JSON.stringify({ asset_id: assetId || null }),
-    });
-    onRefresh();
+    setRegisterError('');
+    try {
+      await apiFetch(`/ble/beacons/${beaconId}/pair`, {
+        method: 'POST',
+        body: JSON.stringify({ asset_id: assetId || null }),
+      });
+      onRefresh();
+    } catch(error) { setRegisterError(error instanceof Error ? error.message : 'Beacon pairing failed.'); }
   };
 
-  const handleVerifyMapping = async (id: string, decision: 'CONFIRM' | 'REJECT') => {
-    await apiFetch(`/identity-mappings/${id}/verify`, {
-      method: 'POST',
-      body: JSON.stringify({ decision }),
-    });
+  const handleVerifyMapping = async (id: string, decision: 'CONFIRM' | 'REJECT' | 'DELIVER') => {
+    setRegisterError('');
+    try {
+      await apiFetch(`/identity-mappings/${id}/verify`, { method:'POST', body:JSON.stringify({decision}) });
+      onRefresh();
+    } catch (error) { setRegisterError(error instanceof Error ? error.message : 'Review failed.'); }
     loadMappings();
-    onRefresh();
   };
+
+  const allowRoute = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
+    setRegisterError('');
+    try {
+      await apiFetch('/route-permissions', {method:'POST',body:JSON.stringify({...values,
+        expires_at:new Date(String(values.expires_at)).toISOString()})});
+      setMsg('Authorized route until '+String(values.expires_at).replace('T',' '));
+      form.reset();
+    } catch(error) { setRegisterError(error instanceof Error ? error.message : 'Authorization failed.'); }
+  };
+
+  const placeDevice = (kind:'reader'|'gateway', device:{id:string;zone_id:string|null;x:number;y:number}) => (
+    <details className="mt-1 text-xs">
+      <summary className="cursor-pointer text-sky-800">Set location</summary>
+      <form className="mt-2 grid gap-2 [&_input]:border [&_select]:border" onSubmit={async event=>{
+        event.preventDefault();
+        const fields=new FormData(event.currentTarget);
+        setRegisterError('');
+        try {
+          await apiFetch('/devices/'+kind+'/'+encodeURIComponent(device.id)+'/location',{
+            method:'PATCH',body:JSON.stringify({zone_id:fields.get('zone'),x:Number(fields.get('x')),y:Number(fields.get('y'))})});
+          setMsg('Updated location for '+device.id);
+          onRefresh();
+        } catch(error) {setRegisterError(error instanceof Error ? error.message : 'Location update failed.');}
+      }}>
+        <label>Zone <select name="zone" required defaultValue={device.zone_id??''}>{zones.map(z=>
+          <option key={z.id} value={z.id}>{z.name} ({z.x_min}-{z.x_max}, {z.y_min}-{z.y_max})</option>)}</select></label>
+        <label>X (m) <input name="x" type="number" step="any" required defaultValue={device.x}/></label>
+        <label>Y (m) <input name="y" type="number" step="any" required defaultValue={device.y}/></label>
+        {kind==='reader' && <p>Applies to all antenna ports and clears their rack assignments.</p>}
+        <button type="submit" className="rounded p-2 bg-sky-800 text-white">Save location</button>
+      </form>
+    </details>
+  );
 
   const zoneField = (value: string, update: (id: string) => void) => (
     <label className="grid gap-1 text-xs font-medium text-slate-700">
@@ -320,7 +363,7 @@ export const DevicesAndRegistryView: React.FC<{
                   <tr key={r.id}>
                     <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{r.id}</td>
                     <td className="py-2.5 px-4">
-                      <div className="font-medium text-slate-900">{deviceLabel('reader', r, zones)}</div>
+                      <div className="font-medium text-slate-900">{deviceLabel('reader', r, zones)}</div>{r.id.startsWith('RDR-GW-') && placeDevice('reader',r)}
                     </td>
                     <td className="py-2.5 px-4 font-mono text-slate-700">
                       {r.protocol} · {r.ip_address}:{r.port}
@@ -388,7 +431,7 @@ export const DevicesAndRegistryView: React.FC<{
                 {gateways.map((g) => (
                   <tr key={g.id}>
                     <td className="py-2 px-4 font-mono font-semibold text-slate-900">{g.id}</td>
-                    <td className="py-2 px-4">{deviceLabel('gateway', g, zones)}</td>
+                    <td className="py-2 px-4">{deviceLabel('gateway', g, zones)}{g.id.startsWith('GW-LIVE-') && placeDevice('gateway',g)}</td>
                     <td className="py-2 px-4 font-mono">{g.ingest_protocol} · {g.mac_address}</td>
                     <td className="py-2 px-4 text-right font-mono tabular-nums"><PercentageBadge value={g.packet_loss_rate * 100} metric="loss" digits={1} /></td>
                     <td className="py-2 px-4">
@@ -526,16 +569,28 @@ export const DevicesAndRegistryView: React.FC<{
       )}
 
       {subTab === 'identity' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold text-slate-900">RFID-to-BLE Identity Association Queue</h3>
+        <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+          <div className="p-4 border-b border-slate-200">
+            <h3 className="font-display text-base font-semibold text-slate-900">Cart pickups and handoffs</h3>
+            <p className="mt-1 text-sm text-slate-700">Confirm a pickup only after checking the load. Verify a handoff when the carton reaches its destination. This list refreshes every five seconds.</p>
+            <details className="mt-3 text-sm">
+              <summary className="cursor-pointer font-semibold text-sky-800">Authorize a temporary route for a task</summary>
+              <form onSubmit={allowRoute} className="mt-2 flex flex-wrap gap-3 items-end text-xs [&_select]:border [&_input]:border [&_select]:p-2 [&_input]:p-2">
+                <label className="grid">Asset<select required name="asset_id">{assets.map(a=><option key={a.id} value={a.id}>{a.code}</option>)}</select></label>
+                {['from_zone','to_zone'].map((name,i)=><label key={name} className="grid">{i?'To':'From'}<select required name={name}>{zones.map(z=><option key={z.id} value={z.id}>{z.name}</option>)}</select></label>)}
+                <label className="grid">Local expiry<input type="datetime-local" required name="expires_at"/></label>
+                <label className="grid">Task or reason<input required name="reason"/></label>
+                <button className="rounded bg-sky-800 p-2 text-white" type="submit">Authorize route</button>
+              </form>
+              <p className="mt-2">Supervisors and administrators can authorize a route before departure.</p>
+            </details>
           </div>
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="py-2.5 px-4 font-medium">EPC / SKU</th>
                 <th className="py-2.5 px-4 font-medium">Candidate Cart</th>
-                <th className="py-2.5 px-4 font-medium text-right">Confidence</th>
+                <th className="py-2.5 px-4 font-medium">Source</th>
                 <th className="py-2.5 px-4 font-medium">Evidence</th>
                 <th className="py-2.5 px-4 font-medium">Status</th>
                 <th className="py-2.5 px-4 font-medium text-right">Verify</th>
@@ -545,7 +600,7 @@ export const DevicesAndRegistryView: React.FC<{
               {mappings.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500">
-                    No associations
+                    Waiting for a shelf pickup. Run a carton transfer in the simulator or pair a live cart and register its inventory.
                   </td>
                 </tr>
               ) : (
@@ -558,24 +613,18 @@ export const DevicesAndRegistryView: React.FC<{
                         <div className="font-mono text-slate-500">{m.epc.slice(-10)}</div>
                       </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-sky-700">{m.asset_code}</td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums"><PercentageBadge value={m.confidence * 100} metric="confidence" /></td>
-                      <td className="py-2.5 px-4 text-slate-600 max-w-md">{ev.join(' · ')}</td>
-                      <td className="py-2.5 px-4 font-semibold">{m.status}</td>
-                      <td className="py-2.5 px-4 text-right space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleVerifyMapping(m.id, 'CONFIRM')}
-                          className="px-2 py-1 bg-emerald-700 text-white rounded hover:bg-emerald-800"
-                        >
-                          Confirm
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleVerifyMapping(m.id, 'REJECT')}
-                          className="px-2 py-1 border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Reject
-                        </button>
+                      <td className="py-2.5 px-4">{m.is_simulated == null ? 'Legacy' : m.is_simulated ? 'Simulator' : 'Hardware'}</td>
+                      <td className="py-2.5 px-4 text-slate-700 max-w-md"><ul>{ev.map((line,i)=><li key={i}>{line}</li>)}</ul></td>
+                      <td className="py-2.5 px-4 font-semibold">{m.status.replaceAll('_',' ')}
+                        {m.destination_zone && <div className="text-emerald-800">Handoff at {m.destination_zone}</div>}
+                      </td>
+                      <td className="py-2.5 px-4 text-right space-y-1">
+                        {m.pickup_at && !m.resolution && (m.status==='CONFIRMED' ?
+                          <button type="button" onClick={()=>handleVerifyMapping(m.id,'DELIVER')} className="rounded bg-sky-800 px-2 py-1 text-white">Verify handoff</button>
+                          : <>
+                            <button type="button" onClick={()=>handleVerifyMapping(m.id,'CONFIRM')} className="rounded bg-emerald-700 px-2 py-1 text-white">Confirm pickup</button>
+                            <button type="button" onClick={()=>handleVerifyMapping(m.id,'REJECT')} className="rounded border border-slate-300 px-2 py-1">Reject</button>
+                          </>)}
                       </td>
                     </tr>
                   );

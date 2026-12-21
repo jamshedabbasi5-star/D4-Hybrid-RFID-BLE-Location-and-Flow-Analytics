@@ -408,7 +408,7 @@ export const InventoryAnalyticsView: React.FC<{
             />
           </div>
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md text-xs">
-            {['ALL', 'IN_EXPECTED_BIN', 'MISPLACED', 'IN_TRANSIT', 'MISSING'].map((st) => (
+            {['ALL', 'IN_EXPECTED_BIN', 'MISPLACED', 'IN_TRANSIT', 'MISSING', 'DELIVERED'].map((st) => (
               <button
                 key={st}
                 type="button"

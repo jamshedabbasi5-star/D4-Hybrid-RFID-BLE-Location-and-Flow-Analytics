@@ -1,3 +1,5 @@
+import { checkStaleDevices } from './server/fusion/quality.js';
+import { reconcileInventoryAndAssociations, runSensorFusionForAsset } from './server/fusion/fusionEngine.js';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
@@ -75,7 +77,17 @@ async function bootstrap() {
     });
   }
 
+  // Keep silence detection and transfer timeouts running when simulation is paused.
+  const monitor = setInterval(() => {
+    try {
+      checkStaleDevices();
+      for (const row of db.prepare("SELECT id FROM assets WHERE data_source='HARDWARE' AND beacon_id IS NOT NULL AND last_seen<? AND movement_state!='SIGNAL_LOST'")
+          .all(new Date(Date.now()-30000).toISOString())) runSensorFusionForAsset(String(row.id));
+      reconcileInventoryAndAssociations();
+    } catch (error) { console.error('Warehouse monitoring cycle failed',error); }
+  }, 5000);
   const shutdown = () => {
+    clearInterval(monitor);
     deviceSimulator.stop();
     liveGatewayClient.stop();
     try {
