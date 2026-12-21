@@ -1,3 +1,5 @@
+import { deviceLabel } from '../services/deviceLabels';
+import { percentageStatus } from './metricColors';
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Maximize2, Plus, Settings2, X } from 'lucide-react';
@@ -243,50 +245,65 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
     if (showDevices) {
       for (const rdr of readers) {
         const online = rdr.status === 'ONLINE';
+        const label = deviceLabel('reader', rdr, zones, true);
+        const tooltip = document.createElement('span');
+        tooltip.textContent = label + ' · ' + rdr.status;
         L.marker(toLatLng(rdr.x, rdr.y), {
+          title: label,
+          alt: label,
           icon: L.divIcon({
             className: '',
             iconSize: [20, 20],
             iconAnchor: [10, 10],
-            html: `<div title="${rdr.name}" style="width:18px;height:18px;border-radius:4px;background:${
+            html: `<div style="width:18px;height:18px;border-radius:4px;background:${
               online ? '#0284c7' : '#dc2626'
             };border:2px solid #fff;color:#fff;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,0.3);">R</div>`,
           }),
         })
-          .bindTooltip(`RFID Reader: ${rdr.name} (${rdr.status})`, { className: 'warehouse-tooltip' })
+          .bindTooltip(tooltip, { className: 'warehouse-tooltip' })
           .addTo(layers.devices);
       }
 
       for (const gw of gateways) {
         const online = gw.status === 'ONLINE';
+        const label = deviceLabel('gateway', gw, zones, true);
+        const tooltip = document.createElement('span');
+        tooltip.textContent = label + ' · ' + gw.status;
         L.marker(toLatLng(gw.x, gw.y), {
+          title: label,
+          alt: label,
           icon: L.divIcon({
             className: '',
             iconSize: [18, 18],
             iconAnchor: [9, 9],
-            html: `<div title="${gw.name}" style="width:16px;height:16px;border-radius:99px;background:${
+            html: `<div style="width:16px;height:16px;border-radius:99px;background:${
               online ? '#0f766e' : '#dc2626'
             };border:2px solid #fff;color:#fff;font-size:8px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,0.3);">G</div>`,
           }),
         })
-          .bindTooltip(`BLE Gateway: ${gw.name} (${gw.status})`, { className: 'warehouse-tooltip' })
+          .bindTooltip(tooltip, { className: 'warehouse-tooltip' })
           .addTo(layers.devices);
       }
 
       if (warehouse.positioning_mode === 'BLE_AOA' || warehouse.positioning_mode === 'SIMULATED') {
         for (const anc of anchors) {
           const online = anc.status === 'ONLINE';
+          const label = deviceLabel('anchor', anc, zones, true);
+          const tooltip = document.createElement('span');
+          tooltip.textContent = label + ' · ' + anc.status + ' · Error ±' + (anc.calibration_error_m ?? '—') + ' m';
           L.marker(toLatLng(anc.x, anc.y), {
+            title: label,
+            alt: label,
             icon: L.divIcon({
               className: '',
               iconSize: [16, 16],
               iconAnchor: [8, 8],
-              html: `<div title="${anc.name}" style="width:14px;height:14px;transform:rotate(45deg);background:${
+              html: `<div style="width:14px;height:14px;transform:rotate(45deg);background:${
                 online ? '#7c3aed' : '#94a3b8'
               };border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.3);"></div>`,
             }),
           })
-            .bindTooltip(`AoA Anchor: ${anc.name} (err ±${anc.calibration_error_m ?? '?'}m)`, {
+            .bindTooltip(tooltip, {
               className: 'warehouse-tooltip',
             })
             .addTo(layers.devices);
@@ -343,10 +360,12 @@ export const WarehouseLeafletMap: React.FC<WarehouseLeafletMapProps> = ({
         const label = element?.querySelector('.warehouse-selected-label');
         if (label) label.textContent = a.code;
       });
+      const confidence = Math.round(a.location_confidence * 100);
+      const confidenceStatus = percentageStatus(confidence, 'confidence');
       marker.bindTooltip(
         `<strong>${a.code} · ${a.name}</strong><br/>Zone: ${a.zone_name ?? a.current_zone_id}<br/>State: ${
           a.movement_state
-        } (${a.speed_mps.toFixed(2)} m/s)<br/>Confidence: ${(a.location_confidence * 100).toFixed(0)}% · ±${
+        } (${a.speed_mps.toFixed(2)} m/s)<br/>Confidence: <strong style="color:${confidenceStatus.fill}">${confidence}% · ${confidenceStatus.label}</strong> · ±${
           a.position_uncertainty_m
         }m`,
         { className: 'warehouse-tooltip' }

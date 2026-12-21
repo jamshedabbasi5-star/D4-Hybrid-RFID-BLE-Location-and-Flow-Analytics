@@ -56,6 +56,19 @@ The platform strictly distinguishes three positioning operating modes:
 2. **BLE RSSI Zone Estimation Mode**: Estimates zone posterior probabilities and coarse uncertainty without claiming centimeter-level coordinates.
 3. **Simulated Positioning Mode**: Clearly labels all telemetry and predictions with `is_simulated = 1` / `SIMULATED`.
 
+## Hybrid tracking and transfer review
+
+Use Node 22.15 or newer. Restart the server after updating so SQLite can add the transfer evidence and route permission tables. Existing three-digit demo items with the sample EPC prefix stay simulated. Newly registered items use hardware readings.
+
+1. In Simulation Lab, start simulation and choose **Observe a shelf pickup and handoff**. Select a cart and an unoccluded demo item in its expected bay. Allow about 20 seconds at the default tick interval.
+2. In Devices, open **RFID/BLE Identity Verification**. Inspect pickup evidence, competing carts, and destination reads. Confirm a pickup only after checking the cart. Confirming a pickup links the load until a verified handoff. A rejected candidate stays rejected for the same pickup event.
+3. In Inventory, filter by **DELIVERED** to see verified handoffs. Delivery records the observed transfer. It does not change the assigned storage bin. Check alerts for incomplete transfers, unusual routes, missing readings and sensor problems.
+4. Before a planned exception, a supervisor can authorize an asset, origin, destination and expiry in the verification tab. Restricted zones are checked immediately. Rare transitions are flagged below 5% after at least 20 prior departures of the same asset type and source, using the latest 200.
+
+For a hardware trial, configure the actual zones and floor coordinates under **Set location** for discovered readers and gateways. The reader setting applies to every antenna on that reader. Register the physical EPC, then pair a beacon that has sent hardware telemetry to the correct cart. Select BLE AoA for calibrated locators reporting calculated X/Y coordinates. RSSI provides coarse zone estimates. Use synchronized device clocks. Keep simulation and hardware exercises separate.
+
+Pickup detection requires two reads within 30 seconds, at least eight seconds of silence for that tag, and another tag still visible on the same antenna. Candidate cart fixes must be within ten seconds of the last product read. A unique independent destination match and a cart departure can verify the transfer. Competing candidates require human review. After three minutes an unresolved probable or confirmed pickup generates a verification alert. These thresholds and location scores are starting assumptions for a site trial. Measure false matches, missed transfers and location errors against independently recorded pickups before relying on the results.
+
 ## Testing & Verification
 
 Run the automated TypeScript test suite:

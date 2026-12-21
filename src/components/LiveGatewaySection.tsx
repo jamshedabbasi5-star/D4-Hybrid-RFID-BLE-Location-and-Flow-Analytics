@@ -1,3 +1,5 @@
+import { GatewayTimestamp } from './GatewayTimestamp';
+import { PercentageBadge } from './PercentageBadge';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, ArrowDownToLine, Code2, Play, RefreshCw, Search, Server, Square, Table2 } from 'lucide-react';
 import { apiFetch } from '../services/api';
@@ -17,7 +19,8 @@ interface NormalizedLiveUhfItem {
   count: number;
   customcode: string;
   observed_at: string;
-  received_at: string;
+  observed_at_source: 'device' | 'fallback';
+  received_at: string | null;
   ingested: boolean;
   deduplicated: boolean;
 }
@@ -42,7 +45,8 @@ interface NormalizedLiveBleItem {
   refpower: number | null;
   data1: string | null;
   observed_at: string;
-  received_at: string;
+  observed_at_source: 'device' | 'fallback';
+  received_at: string | null;
   ingested: boolean;
   deduplicated: boolean;
 }
@@ -67,6 +71,8 @@ interface EndpointDispatchState {
   latencyMs: number | null;
   dispatchedAt: string | null;
   receivedAt: string | null;
+  lastSuccessfulAt: string | null;
+  latestObservedAt: string | null;
   recordsFetched: number;
   recordsIngested: number;
   recordsDeduplicated: number;
@@ -109,6 +115,7 @@ interface DispatchSnapshot {
 
 interface LiveGatewaySectionProps {
   dispatchRevision: number;
+  streamConnected: boolean;
   onDataSynced?: () => void;
 }
 
@@ -142,7 +149,7 @@ function deriveSignalQuality(rssi: number): 'Excellent' | 'Good' | 'Fair' | 'Wea
   return 'Weak';
 }
 
-export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatchRevision, onDataSynced }) => {
+export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatchRevision, streamConnected, onDataSynced }) => {
   const [snapshot, setSnapshot] = useState<DispatchSnapshot | null>(null);
   const [activeViewer, setActiveViewer] = useState<ViewerTab>('uhfrfid_latest');
   const [viewFormat, setViewFormat] = useState<ViewFormat>('table');
@@ -152,6 +159,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
   const [searchTerm, setSearchTerm] = useState('');
   const [lastFetchedResult, setLastFetchedResult] = useState<{
     at: string;
+    ok: boolean;
     label: string;
     httpStatus: number | null;
     recordsFetched: number;
@@ -160,20 +168,33 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
     sample: string | null;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const snapshotRequest = React.useRef(0);
   const resultPanelRef = React.useRef<HTMLDivElement | null>(null);
 
-  const loadSnapshot = useCallback(async () => {
+  const loadSnapshot = useCallback(async (signal?: AbortSignal) => {
+    const revision = ++snapshotRequest.current;
     try {
-      const data = await apiFetch<DispatchSnapshot>('/gateway/live/dispatch');
+      const data = await apiFetch<DispatchSnapshot>('/gateway/live/dispatch', { signal });
+      if (signal?.aborted || revision !== snapshotRequest.current) return;
       setSnapshot(data);
+      setSnapshotError(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load live gateway state');
+      if (signal?.aborted || revision !== snapshotRequest.current) return;
+      setSnapshotError(err instanceof Error ? err.message : 'Unable to load live gateway state');
     }
   }, []);
 
   useEffect(() => {
-    loadSnapshot();
-  }, [loadSnapshot, dispatchRevision]);
+    const controller = new AbortController();
+    const refresh = () => void loadSnapshot(controller.signal);
+    refresh();
+    const fallback = streamConnected ? undefined : window.setInterval(refresh, 10000);
+    return () => {
+      controller.abort();
+      window.clearInterval(fallback);
+    };
+  }, [loadSnapshot, dispatchRevision, streamConnected]);
 
   const handleSync = async (endpointKey?: GatewayEndpointKey) => {
     setFetchingTarget(endpointKey ?? 'ALL');
@@ -195,12 +216,16 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
         method: 'POST',
         body: JSON.stringify(endpointKey ? { endpointKey } : {}),
       });
+      ++snapshotRequest.current;
       setSnapshot(res.snapshot);
+      setSnapshotError(null);
+      void loadSnapshot();
 
       const primary = res.results[0];
       if (endpointKey && primary) {
         setLastFetchedResult({
           at: res.dispatchedAt,
+          ok: res.ok,
           label: primary.label,
           httpStatus: primary.httpStatus,
           recordsFetched: primary.recordsFetched,
@@ -211,8 +236,9 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
       } else {
         setLastFetchedResult({
           at: res.dispatchedAt,
+          ok: res.ok,
           label: 'All 4 Gateway APIs',
-          httpStatus: 200,
+          httpStatus: null,
           recordsFetched: res.results.reduce((s, r) => s + r.recordsFetched, 0),
           recordsIngested: res.results.reduce((s, r) => s + r.recordsIngested, 0),
           latencyMs: res.results.reduce((s, r) => s + (r.latencyMs ?? 0), 0),
@@ -264,19 +290,15 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
 
   if (!snapshot || !activeEndpointState) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-600" role={errorMsg ? "alert" : "status"}>
-        {errorMsg || "Loading gateway telemetry…"}
-        {errorMsg && <button type="button" onClick={loadSnapshot} className="ml-3 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">Retry gateway</button>}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-600" role={snapshotError ? "alert" : "status"}>
+        {snapshotError || "Loading gateway telemetry…"}
+        {snapshotError && <button type="button" onClick={() => void loadSnapshot()} className="ml-3 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">Retry gateway</button>}
       </div>
     );
   }
 
   const syncing = fetchingTarget !== null;
-  const syncTimes = snapshot.dispatchLog.filter((entry) => entry.ok && entry.endpointKey === activeEndpointState.endpointKey)
-    .map((entry) => Date.parse(entry.receivedAt ?? entry.dispatchedAt));
-  if (activeEndpointState.ok && activeEndpointState.receivedAt) syncTimes.push(Date.parse(activeEndpointState.receivedAt));
-  const lastSync = Math.max(-Infinity, ...syncTimes.filter(Number.isFinite));
-  const lastObservation = Math.max(-Infinity, ...activeEndpointState.latestRecords.map((item) => Date.parse(item.observed_at)).filter(Number.isFinite));
+  const latestActivity = snapshot.dispatchLog[0];
 
   return (
     <div className="space-y-4">
@@ -314,19 +336,28 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
         </div>
       </div>
 
+      {snapshotError && <p role="status" className="rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-900">Gateway update unavailable. Showing the last loaded data.</p>}
       {errorMsg && (
         <div className="bg-red-50 border border-red-200 rounded-md px-4 py-2.5 text-xs text-red-800">
           {errorMsg}
         </div>
       )}
 
-      <dl className="grid gap-3 sm:grid-cols-3" aria-label={activeEndpointState.label + ' freshness'}>
+      <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label={activeEndpointState.label + ' freshness'}>
         <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Polling status</dt>
-          <dd className="mt-1 text-sm font-bold">{snapshot.pollingEnabled ? 'Every ' + Math.round(snapshot.pollIntervalMs / 1000) + ' seconds' : 'Manual fetch'}</dd></div>
+          <dd className="mt-1 text-sm font-bold">{snapshot.pollingEnabled ? 'Every ' + Math.round(snapshot.pollIntervalMs / 1000) + ' seconds' : 'Manual fetch'}</dd>
+          <dd className={streamConnected ? 'text-sm font-medium text-emerald-800' : 'text-sm font-medium text-amber-900'}>{streamConnected ? 'Live updates connected' : 'Reconnecting · refresh every 10 seconds'}</dd></div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3">
+          <dt className="text-xs text-slate-600">Latest gateway activity</dt>
+          <dd className="mt-1 text-sm font-bold"><GatewayTimestamp value={latestActivity?.dispatchedAt ?? null} empty="No activity recorded" /></dd>
+          {latestActivity && <dd className={latestActivity.ok ? 'text-sm text-slate-700' : 'text-sm font-semibold text-red-800'}>
+            {latestActivity.label} · {latestActivity.ok ? latestActivity.recordsIngested + ' new / ' + latestActivity.recordsFetched + ' fetched' : 'Fetch failed'}
+          </dd>}
+        </div>
         <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Last successful sync · selected feed</dt>
-          <dd className="mt-1 text-sm font-bold">{Number.isFinite(lastSync) ? new Date(lastSync).toLocaleString() : 'No successful sync recorded'}</dd></div>
+          <dd className="mt-1 text-sm font-bold"><GatewayTimestamp value={activeEndpointState.lastSuccessfulAt} empty="No successful sync recorded" /></dd></div>
         <div className="rounded-xl border border-slate-200 bg-white p-3"><dt className="text-xs text-slate-600">Newest observed reading · selected feed</dt>
-          <dd className="mt-1 text-sm font-bold">{Number.isFinite(lastObservation) ? new Date(lastObservation).toLocaleString() : 'No reading recorded'}</dd></div>
+          <dd className="mt-1 text-sm font-bold"><GatewayTimestamp value={activeEndpointState.latestObservedAt} empty="No reading recorded" /></dd></div>
       </dl>
 
       {/* 4 Compact API Cards */}
@@ -394,18 +425,18 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
 
       {/* Explicit Fetch Result Bar when user triggers Fetch */}
       {lastFetchedResult && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-emerald-950">
+        <div role="status" className={`border rounded-lg px-4 py-2.5 text-sm flex flex-wrap items-center justify-between gap-3 ${lastFetchedResult.ok ? "bg-emerald-50 border-emerald-200" : "bg-red-50 border-red-200"}`}>
+          <div className="flex flex-wrap items-center gap-3 text-black">
             <span className="font-semibold">{lastFetchedResult.label}</span>
-            <span className="font-mono text-emerald-800 tabular-nums">
-              HTTP {lastFetchedResult.httpStatus ?? 200} · {lastFetchedResult.recordsFetched} fetched · {lastFetchedResult.recordsIngested} new · {lastFetchedResult.latencyMs ?? 0}ms
+            <span className="font-mono text-black tabular-nums">
+              {lastFetchedResult.httpStatus ? 'HTTP ' + lastFetchedResult.httpStatus : lastFetchedResult.ok ? 'Completed' : 'Fetch failed'} · {lastFetchedResult.recordsFetched} fetched · {lastFetchedResult.recordsIngested} new · {lastFetchedResult.latencyMs ?? 0}ms
             </span>
             {lastFetchedResult.sample && (
-              <span className="text-emerald-900 font-medium truncate max-w-md">{lastFetchedResult.sample}</span>
+              <span className="text-black font-medium truncate max-w-md">{lastFetchedResult.sample}</span>
             )}
           </div>
-          <span className="font-mono text-[11px] text-emerald-800 tabular-nums">
-            {new Date(lastFetchedResult.at).toLocaleTimeString()}
+          <span className="font-mono text-xs text-black tabular-nums">
+            <GatewayTimestamp value={lastFetchedResult.at} />
           </span>
         </div>
       )}
@@ -518,14 +549,15 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                   <th className="py-2.5 px-4 font-semibold">Reader / Ant</th>
                   <th className="py-2.5 px-4 font-semibold">Signal</th>
                   <th className="py-2.5 px-4 font-semibold">Reads</th>
-                  <th className="py-2.5 px-4 font-semibold">Observed At</th>
+                  <th className="py-2.5 px-4 font-semibold">Observed at</th>
+                  <th className="py-2.5 px-4 font-semibold">Gateway received at</th>
                   <th className="py-2.5 px-4 font-semibold">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {(filteredRecords as NormalizedLiveUhfItem[]).length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-500">
+                    <td colSpan={8} className="py-8 text-center text-slate-500">
                       {searchTerm.trim() ? "No matching readings" : activeEndpointState.error ? "The latest fetch failed" : "No readings received"}
                     </td>
                   </tr>
@@ -545,8 +577,9 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                         </td>
                         <td className="py-2.5 px-4 font-mono text-slate-700 tabular-nums">{row.count}</td>
                         <td className="py-2.5 px-4 font-mono text-slate-600 tabular-nums">
-                          {new Date(row.observed_at).toLocaleString()}
+                          <GatewayTimestamp value={row.observed_at_source === "device" ? row.observed_at : null} />
                         </td>
+                        <td className="py-2.5 px-4 text-slate-600"><GatewayTimestamp value={row.received_at} /></td>
                         <td className="py-2.5 px-4 font-medium">
                           <span className={row.ingested ? 'text-emerald-700' : 'text-slate-500'}>
                             {row.ingested ? 'Ingested (Live)' : 'Recorded'}
@@ -572,14 +605,15 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                   <th className="py-2.5 px-4 font-semibold">Gateway</th>
                   <th className="py-2.5 px-4 font-semibold">Signal Strength</th>
                   <th className="py-2.5 px-4 font-semibold">Decoded Telemetry Payload</th>
-                  <th className="py-2.5 px-4 font-semibold">Observed At</th>
+                  <th className="py-2.5 px-4 font-semibold">Observed at</th>
+                  <th className="py-2.5 px-4 font-semibold">Gateway received at</th>
                   <th className="py-2.5 px-4 font-semibold">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {(filteredRecords as NormalizedLiveBleItem[]).length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-500">
+                    <td colSpan={8} className="py-8 text-center text-slate-500">
                       {searchTerm.trim() ? "No matching readings" : activeEndpointState.error ? "The latest fetch failed" : "No readings received"}
                     </td>
                   </tr>
@@ -588,13 +622,13 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                     const sigQuality = row.signal_quality ?? deriveSignalQuality(row.rssi_dbm);
                     const frameLabel =
                       row.frame_label ??
-                      (row.frame_type === 4 ? 'iBeacon' : row.frame_type === 8 ? 'KKM Sensor' : 'BLE Adv');
+                      (row.frame_type === 4 ? 'Beacon advertisement' : row.frame_type === 8 ? 'Sensor telemetry' : 'BLE advertisement');
                     const decodedText =
                       row.decoded_info ??
                       (row.major_id !== null
                         ? `Major ${row.major_id} / Minor ${row.minor_id}`
                         : row.vbatt_mv !== null
-                          ? `Batt ${row.battery_pct}% (${row.vbatt_mv}mV) · Temp ${row.temp_c ?? '—'}°C`
+                          ? `Battery ${row.vbatt_mv} mV · Temp ${row.temp_c ?? '—'}°C`
                           : row.data1 || 'Advertisement Frame');
 
                     return (
@@ -608,13 +642,15 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                         </td>
                         <td className="py-2.5 px-4 text-slate-700 max-w-sm">
                           <div className="font-medium text-slate-800">{decodedText}</div>
+                          {row.battery_pct != null && <PercentageBadge value={row.battery_pct} metric="battery" />}
                           {row.uuid && (
                             <div className="font-mono text-[11px] text-slate-400 truncate">{row.uuid}</div>
                           )}
                         </td>
                         <td className="py-2.5 px-4 font-mono text-slate-600 tabular-nums">
-                          {new Date(row.observed_at).toLocaleString()}
+                          <GatewayTimestamp value={row.observed_at_source === "device" ? row.observed_at : null} />
                         </td>
+                        <td className="py-2.5 px-4 text-slate-600"><GatewayTimestamp value={row.received_at} /></td>
                         <td className="py-2.5 px-4 font-medium">
                           <span className={row.ingested ? 'text-emerald-700' : 'text-slate-500'}>
                             {row.ingested ? 'Ingested (Live)' : 'Recorded'}
@@ -653,7 +689,7 @@ export const LiveGatewaySection: React.FC<LiveGatewaySectionProps> = ({ dispatch
                       <div className="min-w-0">
                         <div className="font-medium text-slate-900 truncate">{entry.label}</div>
                         <div className="font-mono text-[11px] text-slate-500 truncate">
-                          {entry.dispatchId} · {new Date(entry.dispatchedAt).toLocaleTimeString()} · {entry.latencyMs}ms
+                          {entry.dispatchId} · <GatewayTimestamp value={entry.dispatchedAt} /> · {entry.latencyMs}ms
                         </div>
                       </div>
                       <div className="text-right shrink-0 font-mono tabular-nums">

@@ -1,3 +1,5 @@
+import { deviceLabel } from '../services/deviceLabels';
+import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Download, FileSpreadsheet, Play, RotateCcw, Square } from 'lucide-react';
@@ -6,7 +8,7 @@ import type { Asset, BleGateway, InventoryItem, RfidReader, WarehouseZone } from
 
 const SCENARIOS = {
   MOVE_CART: { label: 'Move cart to zone', targets: ['asset', 'zone'] },
-  TRANSFER_CARTON: { label: 'Transfer carton to cart', targets: ['asset', 'item'] },
+  TRANSFER_CARTON: { label: 'Observe a shelf pickup and handoff', targets: ['asset', 'item'] },
   MISPLACE_ITEM: { label: 'Misplace item in wrong storage zone', targets: ['item', 'zone'] },
   DWELL_ANOMALY: { label: 'Trigger dwell anomaly', targets: ['asset'] },
   AISLE_CONGESTION: { label: 'Introduce aisle congestion', targets: [] },
@@ -36,8 +38,8 @@ export const SimulationLabView: React.FC<{
     asset: assets.map((asset) => ({ id: asset.id, label: asset.code + ' · ' + asset.name })),
     zone: zones.map((zone) => ({ id: zone.id, label: zone.code + ' · ' + zone.name })),
     item: inventory.map((item) => ({ id: item.id, label: item.id + ' · ' + item.sku_code })),
-    reader: readers.map((reader) => ({ id: reader.id, label: reader.name + ' · ' + reader.status })),
-    gateway: gateways.map((gateway) => ({ id: gateway.id, label: gateway.name + ' · ' + gateway.status })),
+    reader: readers.map((reader) => ({ id: reader.id, label: deviceLabel('reader', reader, zones, true) + ' · ' + reader.status })),
+    gateway: gateways.map((gateway) => ({ id: gateway.id, label: deviceLabel('gateway', gateway, zones, true) + ' · ' + gateway.status })),
   };
   const labels = { asset: 'Target cart or tote', zone: 'Target zone', item: 'Target RFID item', reader: 'Target RFID reader', gateway: 'Target BLE gateway' };
   const getTarget = (target: ScenarioTarget) => {
@@ -181,7 +183,7 @@ export const ReportsAndAdminView: React.FC = () => {
     XLSX.writeFile(wb, `${reportType}_report.xlsx`);
   };
 
-  const cols = reportRows[0] ? Object.keys(reportRows[0]).slice(0, 8) : [];
+  const cols = reportRows[0] ? Object.keys(reportRows[0]).filter((column) => column !== 'location_confidence') : [];
 
   return (
     <div className="space-y-6">
@@ -196,7 +198,7 @@ export const ReportsAndAdminView: React.FC = () => {
       {view === 'reports' && <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <h3 className="font-display text-sm font-semibold text-slate-900">Operational Reports</h3>
+            <h3 className="font-display text-lg font-semibold text-black">Operational Reports</h3>
             <select
               aria-label="Report type"
               value={reportType}
@@ -205,7 +207,7 @@ export const ReportsAndAdminView: React.FC = () => {
                 setReportStatus('Loading report…');
                 setReportType(e.target.value);
               }}
-              className="border border-slate-300 rounded-md px-3 py-1.5 text-xs"
+              className="border border-slate-300 rounded-md px-3 py-1.5 text-sm"
             >
               <option value="asset_tracking">Asset Tracking</option>
               <option value="inventory_location">Inventory Location</option>
@@ -215,8 +217,8 @@ export const ReportsAndAdminView: React.FC = () => {
             </select>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {reportRows.length > 0 && <span className="text-slate-600">{reportRows.length} records</span>}
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {reportRows.length > 0 && <span className="text-black">{reportRows.length} records</span>}
             <button
               type="button"
               disabled={!reportRows.length}
@@ -236,10 +238,10 @@ export const ReportsAndAdminView: React.FC = () => {
           </div>
         </div>
 
-        {reportStatus && <p role="status" className="px-4 py-3 text-sm text-slate-600">{reportStatus}</p>}
+        {reportStatus && <p role="status" className="px-4 py-3 text-base text-black">{reportStatus}</p>}
         <div className="overflow-x-auto max-h-72 overflow-y-auto">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+          <table className="w-full text-base text-left text-black">
+            <thead className="bg-slate-50 border-b border-slate-200 text-black sticky top-0">
               <tr>
                 {cols.map((c) => (
                   <th key={c} className="py-2 px-3 font-medium">
@@ -252,8 +254,8 @@ export const ReportsAndAdminView: React.FC = () => {
               {reportRows.slice(0, 30).map((row, idx) => (
                 <tr key={idx}>
                   {cols.map((c) => (
-                    <td key={c} className="py-2 px-3 font-mono text-slate-700 truncate max-w-[180px]">
-                      {c === 'location_confidence' && typeof row[c] === 'number' ? Math.round(Number(row[c]) * 100) + '%' : String(row[c] ?? '—')}
+                    <td key={c} title={String(row[c] ?? '')} className="py-2.5 px-3 text-black truncate max-w-[280px]">
+                      {c === 'congestion_probability' && typeof row[c] === 'number' ? <PercentageBadge value={Number(row[c]) * 100} metric="risk" blackText /> : String(row[c] ?? '—')}
                     </td>
                   ))}
                 </tr>

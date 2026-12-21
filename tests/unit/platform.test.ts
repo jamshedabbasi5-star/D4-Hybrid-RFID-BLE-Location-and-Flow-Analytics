@@ -1,3 +1,4 @@
+import { deviceLabel } from '../../src/services/deviceLabels.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeDatabase, db } from '../../server/db.ts';
@@ -26,6 +27,17 @@ import {
 } from '../../server/collectors/liveGatewayClient.ts';
 
 initializeDatabase();
+
+test('device labels use the assigned zone and can distinguish units of the same type', () => {
+  const zones = [{ id: 'Z-BAYA', name: 'Storage Zone A' }];
+  const firstReader = { id: 'RDR-BAY-A', zone_id: 'Z-BAYA', name: 'Impinj Speedway R420' };
+  const secondReader = { id: 'RDR-BAY-A-2', zone_id: 'Z-BAYA', name: 'Zebra FX9600' };
+  assert.equal(deviceLabel('reader', firstReader, zones), 'UHF RFID reader · Storage Zone A');
+  assert.equal(deviceLabel('reader', secondReader, zones, true), 'UHF RFID reader · Storage Zone A (RDR-BAY-A-2)');
+  assert.notEqual(deviceLabel('reader', firstReader, zones, true), deviceLabel('reader', secondReader, zones, true));
+  assert.equal(deviceLabel('gateway', { id: 'GW-LIVE-123', zone_id: null }, zones), 'Live BLE gateway · GW-LIVE-123');
+  assert.equal(deviceLabel('anchor', { id: 'AOA-NW-01', zone_id: 'Z-BAYA' }, zones), 'AoA anchor · Storage Zone A');
+});
 
 test('RFID LLRP adapter normalizes payload and deduplicates rapid reads', () => {
   const ts = new Date().toISOString();
@@ -94,7 +106,15 @@ test('AI trajectory, deterministic fallback, congestion, slotting, and holdout e
 
   const evalRes = runHoldoutEvaluation('qa@aetherflow.io');
   assert.ok(evalRes.runId.startsWith('RUN-'));
-  assert.ok(evalRes.mlMetrics.prediction.next_zone_top1_acc >= 0);
+  assert.equal(evalRes.mlMetrics.data_source, 'SYNTHETIC');
+  assert.ok(evalRes.mlMetrics.sample_count > 0);
+  assert.ok(!evalRes.mlMetrics.holdout_sessions.includes('LIVE-SESSION'));
+  assert.equal(evalRes.mlMetrics.positioning.median_distance_error_m, null);
+  assert.equal(evalRes.mlMetrics.congestion.lead_time_sec, null);
+  const staged = db.prepare('SELECT status FROM ai_model_versions WHERE id = ?').get(evalRes.modelId);
+  assert.equal(staged?.status, 'STAGING');
+  assert.ok(db.prepare('SELECT 1 FROM warehouse_model_artifacts WHERE model_id = ?').get(evalRes.modelId));
+  assert.equal(predictAssetTrajectories()[0].inference_mode, 'ML_MODEL');
 });
 
 test('Simulator handles misplaced item and reader outage scenarios', () => {
@@ -133,8 +153,14 @@ test('Live gateway normalizers convert UHF positive RSSI and BLE vbatt frames ac
   assert.equal(uhf.input.reader_id, 'RDR-GW-100EHH5323020053');
   assert.equal(uhf.input.antenna_id, 'RDR-GW-100EHH5323020053-ANT2');
   assert.equal(uhf.input.data_source, 'HARDWARE');
+  assert.equal(uhf.preview.observed_at_source, 'device');
   assert.equal(uhf.input.is_simulated, false);
   assert.equal(parseGatewayTimestamp('2026-11-27 13:16:38.768'), '2026-11-27T13:16:38.768Z');
+
+  const receivedAt = '2026-11-27T18:16:43.000Z';
+  const missingDeviceTime = normalizeLiveBleFrame('304A2657BF44', { dmac: 'BC572925C80E', time: 'invalid' }, receivedAt);
+  assert.equal(missingDeviceTime.preview.observed_at_source, 'fallback');
+  assert.equal(missingDeviceTime.preview.observed_at, receivedAt);
 
   assert.equal(vbattMvToPercent(3019), 100);
   assert.equal(vbattMvToPercent(2500), 50);
@@ -196,6 +222,16 @@ test('Live gateway client fetches, ingests as HARDWARE, and dispatches results',
     assert.equal(syncRes.results[0].recordsIngested, 1);
     assert.equal(syncRes.results[1].ok, true);
     assert.equal(syncRes.results[1].recordsIngested, 1);
+    const bleState = syncRes.results[1];
+    assert.equal(bleState.lastSuccessfulAt, bleState.dispatchedAt);
+    assert.equal(bleState.latestObservedAt, '2026-11-27T18:20:00.500Z');
+    assert.equal(bleState.receivedAt, '2026-11-27T18:20:01+00:00');
+
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    const failed = await liveGatewayClient.syncEndpoints(['ble_latest']);
+    assert.equal(failed.results[0].ok, false);
+    assert.equal(failed.results[0].lastSuccessfulAt, bleState.lastSuccessfulAt);
+    assert.equal(failed.results[0].latestObservedAt, bleState.latestObservedAt);
 
     const hwRfid = db.prepare("SELECT data_source, is_simulated, rssi FROM rfid_raw_observations WHERE epc = '000000000000000000000999'").get() as {
       data_source: string;

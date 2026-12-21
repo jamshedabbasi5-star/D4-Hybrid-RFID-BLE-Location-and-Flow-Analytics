@@ -1,5 +1,7 @@
+import { chartColors, chartTick, exceptionColor } from "./metricColors";
+import { PercentageBadge } from "./PercentageBadge";
 import React, { useEffect, useState } from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PackagePlus, Search, X } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import type { Asset, InventoryItem, StorageBin } from '../types/platform';
@@ -72,7 +74,7 @@ export const AssetHistoryDrawer: React.FC<AssetDrawerProps> = ({ assetId, onClos
           <div>
             <div className="text-slate-500">Confidence / Uncertainty</div>
             <div className="font-mono tabular-nums text-slate-900 mt-0.5">
-              {(data.asset.location_confidence * 100).toFixed(1)}% · ±{data.asset.position_uncertainty_m}m
+              <PercentageBadge value={data.asset.location_confidence * 100} metric="confidence" digits={1} /> · ±{data.asset.position_uncertainty_m}m
             </div>
           </div>
           <div>
@@ -226,7 +228,6 @@ export const LiveTrackingView: React.FC<{
                 {technical && <th className="py-2.5 px-4 font-medium">BLE Beacon</th>}
                 <th className="py-2.5 px-4 font-medium">Current Zone</th>
                 {technical && <th className="py-2.5 px-4 font-medium text-right">Position (m)</th>}
-                <th className="py-2.5 px-4 font-medium text-right">Confidence</th>
                 {technical && <><th className="py-2.5 px-4 font-medium text-right">Speed</th>
                 <th className="py-2.5 px-4 font-medium text-right">Dwell</th></>}
                 <th className="py-2.5 px-4 font-medium">Status</th>
@@ -247,7 +248,7 @@ export const LiveTrackingView: React.FC<{
                   }} className="text-sky-800 hover:underline">{a.code}</button></td>
                   <td className="py-2.5 px-4 text-slate-800">{a.name}<span className="mt-0.5 block text-xs text-slate-600">{a.data_source === "SIMULATOR" ? "Simulated" : "Hardware"}</span></td>
                   {technical && <td className="py-2.5 px-4 font-mono text-slate-600">
-                    {a.beacon_id ?? '—'} {a.battery_pct !== undefined ? `· ${a.battery_pct}%` : ''}
+                    {a.beacon_id ?? '—'} {a.battery_pct != null && <PercentageBadge value={a.battery_pct} metric="battery" />}
                   </td>}
                   <td className="py-2.5 px-4 text-slate-800">{a.zone_name ?? a.current_zone_id}</td>
                   {technical && <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
@@ -257,9 +258,6 @@ export const LiveTrackingView: React.FC<{
                         ? `${a.est_x.toFixed(1)}, ${a.est_y.toFixed(1)}`
                         : '—'}
                   </td>}
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
-                    {(a.location_confidence * 100).toFixed(0)}%
-                  </td>
                   {technical && <><td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                     {a.speed_mps.toFixed(2)} m/s
                   </td>
@@ -287,7 +285,7 @@ export const LiveTrackingView: React.FC<{
                   </td>
                 </tr>
               ))}
-              {filtered.length === 0 && <tr><td colSpan={technical ? 11 : 7} className="px-4 py-6 text-sm text-slate-600">No matching assets.</td></tr>}
+              {filtered.length === 0 && <tr><td colSpan={technical ? 10 : 6} className="px-4 py-6 text-sm text-slate-600">No matching assets.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -410,7 +408,7 @@ export const InventoryAnalyticsView: React.FC<{
             />
           </div>
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-md text-xs">
-            {['ALL', 'IN_EXPECTED_BIN', 'MISPLACED', 'IN_TRANSIT', 'MISSING'].map((st) => (
+            {['ALL', 'IN_EXPECTED_BIN', 'MISPLACED', 'IN_TRANSIT', 'MISSING', 'DELIVERED'].map((st) => (
               <button
                 key={st}
                 type="button"
@@ -481,12 +479,13 @@ export const InventoryAnalyticsView: React.FC<{
         <div className="h-52">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={inventoryByZone} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#eaded4" />
-              <XAxis dataKey="zone_name" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+              <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} />
+              <XAxis dataKey="zone_name" tick={chartTick} />
+              <YAxis tick={chartTick} />
               <Tooltip />
-              <Bar dataKey="item_count" name="Observed Items" fill="#0284c7" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="misplaced_count" name="Misplaced" fill="#dc2626" radius={[4, 4, 0, 0]} />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              <Bar dataKey="item_count" name="Observed items" fill={chartColors.volume} radius={[4, 4, 0, 0]} />
+              <Bar dataKey="misplaced_count" name="Misplaced" fill={exceptionColor} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>

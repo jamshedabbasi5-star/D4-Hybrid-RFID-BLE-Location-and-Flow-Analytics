@@ -1,3 +1,4 @@
+import { deviceLabel, type DeviceKind } from '../src/services/deviceLabels.js';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db, writeAuditLog } from './db.js';
@@ -10,6 +11,7 @@ import {
   ingestRfidObservation,
   llrpAdapter,
 } from './collectors/adapters.js';
+import { verifyTransfer } from './fusion/transfers.js';
 import { reconcileInventoryAndAssociations, runSensorFusionForAsset } from './fusion/fusionEngine.js';
 import {
   forecastCongestion,
@@ -17,6 +19,7 @@ import {
   isDeterministicFallbackMode,
   predictAssetTrajectories,
   runHoldoutEvaluation,
+  EvaluationDataError,
   setDeterministicFallbackMode,
 } from './ai/mlEngine.js';
 import { deviceSimulator } from './simulator/deviceSimulator.js';
@@ -250,6 +253,23 @@ apiRouter.get('/rfid/observations', requireAuth, (_req, res) => {
   res.json({ observations, antennas });
 });
 
+// Auto-discovered devices start with placeholder coordinates. Let a supervisor
+// place each device on the floor plan and align its antenna ports.
+apiRouter.patch('/devices/:kind/:id/location',requireAuth,requireRole('Admin','Supervisor'),(req:AuthedRequest,res)=>{
+  const {kind,id}=req.params;
+  const table=kind==='gateway'?'ble_gateways':kind==='reader'?'rfid_readers':null;
+  const {zone_id,x,y}=req.body ?? {};
+  if (!table || typeof zone_id!=='string' || !Number.isFinite(x) || !Number.isFinite(y) ||
+      !db.prepare(`SELECT 1 FROM ${table} d JOIN warehouse_zones z ON z.warehouse_id=d.warehouse_id
+        WHERE d.id=? AND z.id=? AND ? BETWEEN z.x_min AND z.x_max AND ? BETWEEN z.y_min AND z.y_max`).get(id,zone_id,x,y)) {
+    res.status(400).json({error:'Select an existing device and enter coordinates inside the selected zone.'}); return;
+  }
+  db.prepare(`UPDATE ${table} SET zone_id=?,x=?,y=? WHERE id=?`).run(zone_id,x,y,id);
+  if (kind==='reader') db.prepare('UPDATE rfid_antennas SET zone_id=?,rack_id=NULL WHERE reader_id=?').run(zone_id,id);
+  writeAuditLog(req.user!.email,req.user!.role,'SET_DEVICE_LOCATION',kind,String(id),{zone_id,x,y});
+  res.json({ok:true});
+});
+
 apiRouter.post('/rfid/readers', requireAuth, requireRole('Admin', 'Supervisor'), (req: AuthedRequest, res) => {
   const { name, vendor, protocol = 'LLRP', ip_address, port = 5084, zone_id, x = 15, y = 5, supports_phase = 1, supports_doppler = 0 } = req.body ?? {};
   if (!name || !ip_address || !zone_id) {
@@ -261,7 +281,7 @@ apiRouter.post('/rfid/readers', requireAuth, requireRole('Admin', 'Supervisor'),
   db.prepare(
     `INSERT INTO rfid_readers (id, warehouse_id, name, vendor, protocol, ip_address, port, zone_id, x, y, status, supports_phase, supports_doppler, last_heartbeat, config_json)
      VALUES (?, 'WH-NORTH-01', ?, ?, ?, ?, ?, ?, ?, ?, 'ONLINE', ?, ?, ?, '{}')`
-  ).run(id, name, vendor || 'Impinj', protocol, ip_address, Number(port), zone_id, Number(x), Number(y), supports_phase ? 1 : 0, supports_doppler ? 1 : 0, now);
+  ).run(id, name, vendor || 'Unspecified', protocol, ip_address, Number(port), zone_id, Number(x), Number(y), supports_phase ? 1 : 0, supports_doppler ? 1 : 0, now);
   db.prepare(
     `INSERT INTO rfid_antennas (id, reader_id, port_number, zone_id, rack_id, tx_power_dbm, azimuth_deg, status, read_count)
      VALUES (?, ?, 1, ?, NULL, 28.5, 0, 'ACTIVE', 0)`
@@ -298,7 +318,7 @@ apiRouter.post('/ble/gateways', requireAuth, requireRole('Admin', 'Supervisor'),
   db.prepare(
     `INSERT INTO ble_gateways (id, warehouse_id, name, vendor, ingest_protocol, mac_address, zone_id, x, y, status, last_seen, packet_loss_rate)
      VALUES (?, 'WH-NORTH-01', ?, ?, ?, ?, ?, ?, ?, 'ONLINE', ?, 0.01)`
-  ).run(id, name, vendor || 'Cassia Networks', ingest_protocol, mac_address, zone_id, Number(x), Number(y), new Date().toISOString());
+  ).run(id, name, vendor || 'Unspecified', ingest_protocol, mac_address, zone_id, Number(x), Number(y), new Date().toISOString());
   writeAuditLog(req.user!.email, req.user!.role, 'REGISTER_BLE_GATEWAY', 'BLE_GATEWAY', id, { mac_address });
   res.status(201).json({ id });
 });
@@ -307,6 +327,19 @@ apiRouter.post('/ble/beacons/:id/pair', requireAuth, requireRole('Admin', 'Super
   const { asset_id } = req.body ?? {};
   const beaconId = String(req.params.id);
   if (asset_id) {
+    const device = db.prepare('SELECT id FROM ble_beacons WHERE id=?').get(beaconId);
+    if (!device || !db.prepare('SELECT id FROM assets WHERE id=?').get(asset_id)) {
+      res.status(404).json({error:'Beacon or asset not found'}); return;
+    }
+    const live = db.prepare('SELECT 1 FROM ble_raw_observations WHERE beacon_id=? AND is_simulated=0 LIMIT 1').get(beaconId)
+      || db.prepare('SELECT 1 FROM aoa_measurements WHERE beacon_id=? AND is_simulated=0 LIMIT 1').get(beaconId);
+    if (db.prepare(`SELECT 1 FROM identity_mappings m JOIN transfer_evidence e ON e.mapping_id=m.id
+      WHERE m.asset_id=? AND e.resolution IS NULL`).get(asset_id)) {
+      res.status(409).json({error:'Complete the open transfer review before changing beacons.'}); return;
+    }
+    db.prepare('UPDATE assets SET beacon_id=NULL WHERE beacon_id=?').run(beaconId);
+    db.prepare("UPDATE ble_beacons SET asset_id=NULL,status='UNPAIRED' WHERE asset_id=?").run(asset_id);
+    if (live) db.prepare("UPDATE assets SET data_source='HARDWARE', current_zone_id=NULL, est_x=NULL, est_y=NULL, speed_mps=0, movement_state='SIGNAL_LOST',location_confidence=0 WHERE id=?").run(asset_id);
     db.prepare('UPDATE ble_beacons SET asset_id = ?, status = ? WHERE id = ?').run(asset_id, 'ACTIVE', beaconId);
     db.prepare('UPDATE assets SET beacon_id = ? WHERE id = ?').run(beaconId, asset_id);
   } else {
@@ -328,6 +361,7 @@ apiRouter.post('/ble/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'O
     if (beacon?.asset_id) {
       runSensorFusionForAsset(beacon.asset_id, { useDeterministicFallback: isDeterministicFallbackMode() });
     }
+    reconcileInventoryAndAssociations();
     broadcastWs('telemetry:tick', { type: 'BLE_INGEST', beaconId: normalized.beacon_id });
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -360,6 +394,9 @@ apiRouter.post('/aoa/ingest', requireAuth, requireRole('Admin', 'Supervisor', 'O
     const isSimulated = Boolean(req.body?.is_simulated);
     const normalized = aoaAdapter.normalizePayload(req.body ?? {}, isSimulated ? 'SIMULATOR' : 'HARDWARE', isSimulated);
     const result = ingestAoaMeasurement(normalized);
+    const beacon = db.prepare('SELECT asset_id FROM ble_beacons WHERE id=?').get(normalized.beacon_id);
+    if (beacon?.asset_id) runSensorFusionForAsset(String(beacon.asset_id), {useDeterministicFallback:isDeterministicFallbackMode()});
+    reconcileInventoryAndAssociations();
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid AoA payload' });
@@ -426,7 +463,9 @@ apiRouter.post('/gateway/live/polling', requireAuth, requireRole('Admin', 'Super
     enabled,
     intervalMs,
   });
-  res.json(liveGatewayClient.getStatus());
+  const status = liveGatewayClient.getStatus();
+  broadcastWs('gateway:polling', { pollingEnabled: status.pollingEnabled });
+  res.json(status);
 });
 
 // ======================== ASSETS, TRACKING, LOCATIONS, FUSION ========================
@@ -536,7 +575,7 @@ apiRouter.post('/inventory', requireAuth, requireRole('Admin', 'Supervisor', 'Op
     res.status(404).json({ error: 'Storage bin not found' });
     return;
   }
-  const id = `INV-${Date.now().toString().slice(-4)}`;
+  const id = `INV-${Date.now()}`;
   const now = new Date().toISOString();
   try {
     db.prepare(
@@ -553,8 +592,8 @@ apiRouter.post('/inventory', requireAuth, requireRole('Admin', 'Supervisor', 'Op
 apiRouter.get('/identity-mappings', requireAuth, (_req, res) => {
   const mappings = db
     .prepare(
-      `SELECT m.*, a.code as asset_code, a.name as asset_name, s.sku_code, s.name as sku_name
-       FROM identity_mappings m
+      `SELECT m.*, e.pickup_at,e.origin_zone,e.destination_zone,e.resolution,e.is_simulated, a.code as asset_code, a.name as asset_name, s.sku_code, s.name as sku_name
+       FROM identity_mappings m LEFT JOIN transfer_evidence e ON e.mapping_id=m.id
        JOIN assets a ON a.id = m.asset_id
        JOIN inventory_items i ON i.id = m.inventory_item_id
        JOIN skus s ON s.id = i.sku_id
@@ -567,23 +606,30 @@ apiRouter.get('/identity-mappings', requireAuth, (_req, res) => {
 apiRouter.post('/identity-mappings/:id/verify', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req: AuthedRequest, res) => {
   const { decision } = req.body ?? {};
   const status = decision === 'REJECT' ? 'REJECTED' : 'CONFIRMED';
-  const map = db.prepare('SELECT * FROM identity_mappings WHERE id = ?').get(req.params.id) as
-    | { id: string; inventory_item_id: string; asset_id: string }
-    | undefined;
-  if (!map) {
-    res.status(404).json({ error: 'Mapping not found' });
-    return;
+  if (!['CONFIRM','REJECT','DELIVER'].includes(decision)) {
+    res.status(400).json({error:'A valid decision is required'}); return;
   }
-  const now = new Date().toISOString();
-  db.prepare('UPDATE identity_mappings SET status = ?, updated_at = ? WHERE id = ?').run(status, now, map.id);
-  if (status === 'CONFIRMED') {
-    db.prepare("UPDATE inventory_items SET associated_asset_id = ?, status = 'IN_TRANSIT' WHERE id = ?").run(
-      map.asset_id,
-      map.inventory_item_id
-    );
+  if (!verifyTransfer(String(req.params.id),decision)) {
+    res.status(409).json({error:'This transfer is no longer pending that decision.'}); return;
   }
-  writeAuditLog(req.user!.email, req.user!.role, 'VERIFY_IDENTITY_MAPPING', 'IDENTITY_MAPPING', map.id, { decision: status });
-  res.json({ ok: true, status });
+  writeAuditLog(req.user!.email,req.user!.role,'VERIFY_IDENTITY_MAPPING','IDENTITY_MAPPING',String(req.params.id),{decision});
+  broadcastWs('telemetry:tick',{type:'TRANSFER_REVIEW'});
+  res.json({ok:true,status:decision==='REJECT'?'REJECTED':'CONFIRMED'});
+});
+
+apiRouter.post('/route-permissions',requireAuth,requireRole('Admin','Supervisor'),(req: AuthedRequest,res)=>{
+  const {asset_id,from_zone,to_zone,expires_at,reason} = req.body ?? {};
+  const end = Date.parse(expires_at);
+  if (![asset_id,from_zone,to_zone,reason,expires_at].every(v=>typeof v==='string' && v.trim()) ||
+      !Number.isFinite(end) || end<=Date.now() || from_zone===to_zone ||
+      !db.prepare(`SELECT 1 FROM assets a JOIN warehouse_zones f ON f.warehouse_id=a.warehouse_id
+        JOIN warehouse_zones t ON t.warehouse_id=a.warehouse_id WHERE a.id=? AND f.id=? AND t.id=?`).get(asset_id,from_zone,to_zone)) {
+    res.status(400).json({error:'Specify a valid asset, route, reason and future expiration.'}); return;
+  }
+  db.prepare('INSERT OR REPLACE INTO route_permissions VALUES (?,?,?,?,?)')
+    .run(asset_id,from_zone,to_zone,new Date(end).toISOString(),reason);
+  writeAuditLog(req.user!.email,req.user!.role,'AUTHORIZE_ROUTE','ASSET',asset_id,{from_zone,to_zone,expires_at,reason});
+  res.json({ok:true});
 });
 
 // ======================== ANALYTICS, PREDICTIONS, CONGESTION, SLOTTING ========================
@@ -772,6 +818,10 @@ apiRouter.post('/models/:id/status', requireAuth, requireRole('Admin', 'Supervis
     res.status(400).json({ error: 'Invalid model status' });
     return;
   }
+  if (status === 'ACTIVE' && db.prepare('SELECT 1 FROM warehouse_model_artifacts WHERE model_id = ?').get(req.params.id)) {
+    res.status(409).json({ error: 'Synthetic candidates need independent warehouse validation before live activation.' });
+    return;
+  }
   db.prepare('UPDATE ai_model_versions SET status = ? WHERE id = ?').run(status, req.params.id);
   writeAuditLog(req.user!.email, req.user!.role, 'MODEL_STATUS_CHANGE', 'AI_MODEL', String(req.params.id), { status });
   res.json({ ok: true });
@@ -785,9 +835,19 @@ apiRouter.post('/models/fallback', requireAuth, requireRole('Admin', 'Supervisor
 });
 
 apiRouter.post('/models/evaluate', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req: AuthedRequest, res) => {
-  const result = runHoldoutEvaluation(req.user!.email);
-  writeAuditLog(req.user!.email, req.user!.role, 'RUN_MODEL_EVALUATION', 'TEST_RUN', result.runId);
-  res.json(result);
+  const warehouseId = req.body?.warehouse_id;
+  if (warehouseId !== undefined && (typeof warehouseId !== 'string' || !warehouseId.trim())) {
+    res.status(400).json({ error: 'warehouse_id must be a nonempty string.' });
+    return;
+  }
+  try {
+    const result = runHoldoutEvaluation(req.user!.email, warehouseId);
+    writeAuditLog(req.user!.email, req.user!.role, 'RUN_MODEL_EVALUATION', 'TEST_RUN', result.runId);
+    res.json(result);
+  } catch (error) {
+    if (!(error instanceof EvaluationDataError)) throw error;
+    res.status(error.status).json({ error: error.message });
+  }
 });
 
 apiRouter.post('/models/test-runs/:id/signoff', requireAuth, requireRole('Admin', 'Supervisor'), (req: AuthedRequest, res) => {
@@ -816,6 +876,9 @@ apiRouter.post('/simulator/stop', requireAuth, requireRole('Admin', 'Supervisor'
 });
 
 apiRouter.post('/simulator/reset', requireAuth, requireRole('Admin', 'Supervisor', 'Operator'), (req: AuthedRequest, res) => {
+  if (db.prepare("SELECT 1 FROM assets WHERE data_source='HARDWARE' UNION ALL SELECT 1 FROM inventory_items WHERE data_source='HARDWARE' LIMIT 1").get()) {
+    res.status(409).json({error:'A simulator reset would remove registered hardware records. Use an isolated demo database.'}); return;
+  }
   deviceSimulator.reset();
   writeAuditLog(req.user!.email, req.user!.role, 'SIMULATOR_RESET', 'SIMULATOR', 'MAIN');
   res.json({ ok: true, status: deviceSimulator.getStatus() });
@@ -825,6 +888,10 @@ apiRouter.post('/simulator/scenario', requireAuth, requireRole('Admin', 'Supervi
   const { scenario, assetId = 'ASSET-CART-01', zoneId = 'Z-PACK', itemId = 'INV-001', deviceId, online } = req.body ?? {};
   let result = { ok: false, message: 'Unknown scenario' };
 
+  if (db.prepare("SELECT 1 FROM assets WHERE id=? AND data_source='HARDWARE'").get(assetId) ||
+      db.prepare("SELECT 1 FROM inventory_items WHERE id=? AND data_source='HARDWARE'").get(itemId)) {
+    res.status(409).json({error:'Select simulator records only.'}); return;
+  }
   switch (scenario) {
     case 'MOVE_CART':
       result = deviceSimulator.moveCartToZone(assetId, zoneId);
@@ -902,13 +969,21 @@ apiRouter.get('/reports', requireAuth, (req, res) => {
         )
         .all();
       break;
-    case 'device_health':
-      rows = [
-        ...db.prepare("SELECT 'RFID_READER' as kind, id, name, status, last_heartbeat as last_seen FROM rfid_readers").all(),
-        ...db.prepare("SELECT 'BLE_GATEWAY' as kind, id, name, status, last_seen FROM ble_gateways").all(),
-        ...db.prepare("SELECT 'AOA_ANCHOR' as kind, id, name, status, last_seen FROM aoa_anchors").all(),
-      ];
+    case 'device_health': {
+      const zones = db.prepare('SELECT id, name FROM warehouse_zones').all() as { id: string; name: string }[];
+      const kinds = { RFID_READER: 'reader', BLE_GATEWAY: 'gateway', AOA_ANCHOR: 'anchor' } satisfies Record<string, DeviceKind>;
+      const devices = db.prepare(`
+        SELECT 'RFID_READER' AS kind, id, zone_id, status, last_heartbeat AS last_seen FROM rfid_readers
+        UNION ALL
+        SELECT 'BLE_GATEWAY', id, zone_id, status, last_seen FROM ble_gateways
+        UNION ALL
+        SELECT 'AOA_ANCHOR', id, zone_id, status, last_seen FROM aoa_anchors
+      `).all() as { kind: keyof typeof kinds; id: string; zone_id: string | null; status: string; last_seen: string }[];
+      rows = devices.map(({ kind, id, zone_id, status, last_seen }) => ({
+        kind, id, name: deviceLabel(kinds[kind], { id, zone_id }, zones), status, last_seen,
+      }));
       break;
+    }
     case 'ai_performance':
       rows = db.prepare('SELECT id, operator_email, model_version, ground_truth_count, metrics_json, baseline_metrics_json, signoff_status, created_at FROM test_runs ORDER BY created_at DESC').all();
       break;

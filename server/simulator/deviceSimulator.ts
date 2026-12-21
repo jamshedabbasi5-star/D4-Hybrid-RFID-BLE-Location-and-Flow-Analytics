@@ -23,6 +23,7 @@ class DeviceSimulator {
   private running = false;
   private timer: NodeJS.Timeout | null = null;
   private tickCount = 0;
+  private transfer: {assetId:string; itemId:string; epc:string; origin:string; started:number; lastRead:number; departed:boolean} | null = null;
   private tickIntervalMs = 2000;
   private motionTargets = new Map<string, SimAssetMotion>();
   private broadcast: BroadcastFn = () => {};
@@ -81,6 +82,7 @@ class DeviceSimulator {
   reset(): void {
     const wasRunning = this.running;
     this.stop();
+    this.transfer = null;
     this.motionTargets.clear();
     this.tickCount = 0;
     seedSampleWarehouse();
@@ -111,40 +113,55 @@ class DeviceSimulator {
     return { ok: true, message: `Moved ${assetId} toward ${zone.name} (${cx}m, ${cy}m)` };
   }
 
-  // Operator Action 3: Transfer an RFID-tagged carton onto/off a cart
-  transferCartonToCart(itemId: string, assetId: string): { ok: boolean; message: string } {
-    const item = db.prepare('SELECT id, epc, expected_zone_id FROM inventory_items WHERE id = ?').get(itemId) as
-      | { id: string; epc: string; expected_zone_id: string }
-      | undefined;
-    const asset = db.prepare('SELECT id, code, current_zone_id FROM assets WHERE id = ?').get(assetId) as
-      | { id: string; code: string; current_zone_id: string | null }
-      | undefined;
-    if (!item || !asset) return { ok: false, message: 'Invalid item or asset ID' };
+  // Simulate observations only. The same reconciler handles hardware and demo pickups.
+  transferCartonToCart(itemId: string, assetId: string): {ok:boolean;message:string} {
+    if (!this.running) return {ok:false,message:'Start the simulator before running a pickup.'};
+    if (this.transfer) return {ok:false,message:'A simulated pickup is already running.'};
+    const item = db.prepare(`SELECT epc,expected_zone_id FROM inventory_items WHERE id=? AND data_source='SIMULATOR'
+      AND associated_asset_id IS NULL AND occluded=0 AND status='IN_EXPECTED_BIN'`).get(itemId);
+    const cart = db.prepare("SELECT id FROM assets WHERE id=? AND asset_type='CART' AND data_source='SIMULATOR'").get(assetId);
+    if (!item || !cart) return {ok:false,message:'Choose a simulated cart and a visible carton in its expected bay.'};
+    const origin = String(item.expected_zone_id);
+    this.transfer = {assetId,itemId,epc:String(item.epc),origin,started:Date.now(),lastRead:0,departed:false};
+    this.moveCartToZone(assetId,origin);
+    this.simulatePickup();
+    return {ok:true,message:'Pickup started. Watch the cart and review the evidence under RFID/BLE Identity Verification.'};
+  }
 
-    const now = new Date().toISOString();
-    db.prepare("UPDATE inventory_items SET associated_asset_id = ?, observed_zone_id = ?, status = 'IN_TRANSIT', last_seen = ? WHERE id = ?").run(
-      asset.id,
-      asset.current_zone_id ?? item.expected_zone_id,
-      now,
-      item.id
-    );
-
-    const mapId = `MAP-${Date.now()}`;
-    db.prepare(
-      `INSERT INTO identity_mappings (id, epc, inventory_item_id, asset_id, confidence, status, evidence_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0.94, 'CONFIRMED', ?, ?, ?)`
-    ).run(
-      mapId,
-      item.epc,
-      item.id,
-      asset.id,
-      JSON.stringify([`Simulated carton transfer onto ${asset.code}`, `Co-located in ${asset.current_zone_id ?? 'AISLE'}`]),
-      now,
-      now
-    );
-
-    this.broadcast('telemetry:tick', { type: 'CARTON_TRANSFER', itemId, assetId });
-    return { ok: true, message: `Transferred EPC ${item.epc} onto ${asset.code}` };
+  private simulatePickup() {
+    const t=this.transfer;
+    if (!t) return;
+    const now=Date.now();
+    const reader=t.origin==='Z-BAYA'?'RDR-BAY-A':'RDR-BAY-B';
+    const destination=t.origin==='Z-BAYA'?'Z-BAYB':'Z-BAYA';
+    const read=(epc:string,readerId:string)=>{
+      ingestRfidObservation(llrpAdapter.normalizePayload({reader_id:readerId,antenna_id:readerId+'-ANT1',
+        epc,rssi:-54,observed_at:new Date(now).toISOString()},'SIMULATOR',true));
+    };
+    try {
+      if (now-t.started<4000 || t.lastRead===t.started || !t.lastRead) {
+        if (!t.lastRead || now-t.lastRead>=1300) {
+          read(t.epc,reader);
+          if (!t.lastRead) t.started=now;
+          t.lastRead=now;
+        }
+        return;
+      }
+      read('DEMO-REFERENCE-'+reader,reader);
+      if (!t.departed && now-t.lastRead>=9000) {
+        reconcileInventoryAndAssociations();
+        this.moveCartToZone(t.assetId,destination);
+        t.departed=true;
+        return;
+      }
+      if (t.departed && now-t.lastRead>=15000) {
+        read(t.epc,destination==='Z-BAYA'?'RDR-BAY-A':'RDR-BAY-B');
+        this.transfer=null;
+      }
+    } catch (error) {
+      this.transfer=null;
+      console.warn('Pickup interrupted by unavailable reader',error);
+    }
   }
 
   // Operator Action 4: Place an RFID item in an incorrect rack bay
@@ -219,7 +236,7 @@ class DeviceSimulator {
 
   // Operator Action 6: Introduce aisle congestion
   introduceAisleCongestion(): { ok: boolean; message: string } {
-    const assets = db.prepare('SELECT id, code FROM assets LIMIT 3').all() as Array<{ id: string; code: string }>;
+    const assets = db.prepare("SELECT id, code FROM assets WHERE data_source='SIMULATOR' LIMIT 3").all() as Array<{ id: string; code: string }>;
     const coords = [
       [18.5, 12.2],
       [21.5, 13.4],
@@ -396,9 +413,9 @@ class DeviceSimulator {
     let trajectories: ReturnType<typeof predictAssetTrajectories> = [];
     let congestion: ReturnType<typeof forecastCongestion> = [];
 
-    db.exec('BEGIN');
+    db.exec('SAVEPOINT simulator_tick');
     try {
-      const assets = db.prepare('SELECT id, est_x, est_y, speed_mps, movement_state FROM assets').all() as Array<{
+      const assets = db.prepare("SELECT id, est_x, est_y, speed_mps, movement_state FROM assets WHERE data_source='SIMULATOR'").all() as Array<{
         id: string;
         est_x: number | null;
         est_y: number | null;
@@ -420,7 +437,14 @@ class DeviceSimulator {
 
       const fallback = isDeterministicFallbackMode();
 
+      this.simulatePickup();
       for (const a of assets) {
+        if (a.id===this.transfer?.assetId) {
+          const zone=this.transfer.departed ? (this.transfer.origin==='Z-BAYA'?'Z-BAYB':'Z-BAYA') : this.transfer.origin;
+          this.emitTelemetryForAsset(a.id,20,zone==='Z-BAYA'?5:21);
+          runSensorFusionForAsset(a.id,{useDeterministicFallback:fallback});
+          continue;
+        }
         let motion = this.motionTargets.get(a.id);
         if (!motion) {
           const wp = waypoints[(this.tickCount + a.id.length) % waypoints.length];
@@ -458,18 +482,19 @@ class DeviceSimulator {
 
       // Periodic RFID shelf sweep for non-occluded inventory items
       const sampleItems = db
-        .prepare('SELECT id, epc, expected_zone_id, observed_zone_id, occluded FROM inventory_items ORDER BY RANDOM() LIMIT 6')
+        .prepare("SELECT id, epc, expected_zone_id, observed_zone_id, occluded FROM inventory_items WHERE data_source='SIMULATOR' AND associated_asset_id IS NULL AND status!='DELIVERED' ORDER BY id")
         .all() as Array<{ id: string; epc: string; expected_zone_id: string; observed_zone_id: string | null; occluded: number }>;
 
+      // Sweep the full visible inventory instead of randomly dropping tags.
       for (const it of sampleItems) {
-        if (it.occluded) continue;
+        if (it.occluded || it.id===this.transfer?.itemId) continue;
         const zone = it.observed_zone_id ?? it.expected_zone_id;
         const readerId = zone === 'Z-BAYB' ? 'RDR-BAY-B' : 'RDR-BAY-A';
         try {
           const obs = llrpAdapter.normalizePayload(
             {
               reader_id: readerId,
-              antenna_id: `${readerId}-ANT${(this.tickCount % 4) + 1}`,
+              antenna_id: `${readerId}-ANT${(Number(it.id.slice(-3)) % 4) + 1}`,
               epc: it.epc,
               rssi: Math.round(-54 - Math.random() * 14),
               phase_rad: Number((Math.random() * 3.14).toFixed(2)),
@@ -487,10 +512,10 @@ class DeviceSimulator {
       reconcileInventoryAndAssociations();
       trajectories = predictAssetTrajectories();
       congestion = forecastCongestion();
-      db.exec('COMMIT');
+      db.exec('RELEASE simulator_tick');
     } catch (err) {
       try {
-        db.exec('ROLLBACK');
+        db.exec('ROLLBACK TO simulator_tick; RELEASE simulator_tick');
       } catch {
         // ignore rollback errors
       }

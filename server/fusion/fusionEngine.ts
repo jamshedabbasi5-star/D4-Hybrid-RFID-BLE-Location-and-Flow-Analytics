@@ -1,7 +1,9 @@
+import { assessRoute, qualityAlert, validFixes } from './quality.js';
+import { createAlertIfNew } from './alerts.js';
+export { createAlertIfNew } from './alerts.js';
+export { reconcileInventoryAndAssociations } from './transfers.js';
 import { db } from '../db.js';
 import type {
-  AlertCategory,
-  AlertSeverity,
   MovementState,
   PositioningMode,
   SensorFusionResult,
@@ -53,51 +55,6 @@ function rssiLikelihood(observedRssi: number, distM: number, txPowerAt1m = -55, 
   return Math.exp(-(diff * diff) / (2 * sigma * sigma));
 }
 
-export function createAlertIfNew(params: {
-  category: AlertCategory;
-  severity: AlertSeverity;
-  related_entity_type: 'ASSET' | 'INVENTORY' | 'DEVICE' | 'ZONE';
-  related_entity_id: string;
-  zone_id: string | null;
-  location_label: string;
-  ai_confidence: number;
-  evidence: string;
-  recommended_action: string;
-  is_simulated: boolean;
-}): { created: boolean; alertId: string | null } {
-  const existing = db
-    .prepare(
-      `SELECT id FROM alerts
-       WHERE category = ? AND related_entity_id = ? AND status IN ('OPEN', 'ACKNOWLEDGED', 'INVESTIGATING')
-       LIMIT 1`
-    )
-    .get(params.category, params.related_entity_id) as { id: string } | undefined;
-
-  if (existing) {
-    return { created: false, alertId: existing.id };
-  }
-
-  const alertId = `ALT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  db.prepare(
-    `INSERT INTO alerts (id, category, severity, related_entity_type, related_entity_id, zone_id, location_label, detected_at, ai_confidence, evidence, recommended_action, status, operator_notes, is_simulated)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', '', ?)`
-  ).run(
-    alertId,
-    params.category,
-    params.severity,
-    params.related_entity_type,
-    params.related_entity_id,
-    params.zone_id,
-    params.location_label,
-    new Date().toISOString(),
-    Number(params.ai_confidence.toFixed(3)),
-    params.evidence,
-    params.recommended_action,
-    params.is_simulated ? 1 : 0
-  );
-  return { created: true, alertId };
-}
-
 export function runSensorFusionForAsset(
   assetId: string,
   options: { useDeterministicFallback?: boolean } = {}
@@ -115,15 +72,17 @@ export function runSensorFusionForAsset(
   const nowMs = Date.now();
   const cutoffIso = new Date(nowMs - 20_000).toISOString();
 
+  const isSimulated = asset.data_source === 'SIMULATOR';
+  if (!isSimulated && warehouse.positioning_mode === 'SIMULATED') warehouse.positioning_mode = 'BLE_RSSI_ZONE';
   const recentBle = asset.beacon_id
     ? (db
         .prepare(
           `SELECT gateway_id, rssi, accel_x, accel_y, accel_z, observed_at, is_simulated
            FROM ble_raw_observations
-           WHERE beacon_id = ? AND observed_at >= ?
+           WHERE beacon_id = ? AND observed_at >= ? AND is_simulated = ? AND observed_at <= ?
            ORDER BY observed_at DESC LIMIT 12`
         )
-        .all(asset.beacon_id, cutoffIso) as Array<{
+        .all(asset.beacon_id, cutoffIso, Number(isSimulated), new Date(nowMs).toISOString()) as Array<{
         gateway_id: string;
         rssi: number;
         accel_x: number | null;
@@ -134,16 +93,18 @@ export function runSensorFusionForAsset(
       }>)
     : [];
 
-  const recentAoa =
+  const usable = recentBle.filter(row=>onlineGateways.some(g=>g.id===row.gateway_id));
+  recentBle.splice(0,recentBle.length,...usable);
+  const rawAoa =
     asset.beacon_id && (warehouse.positioning_mode === 'BLE_AOA' || warehouse.positioning_mode === 'SIMULATED')
       ? (db
           .prepare(
             `SELECT anchor_id, azimuth_deg, elevation_deg, calc_x, calc_y, confidence, observed_at, is_simulated
              FROM aoa_measurements
-             WHERE beacon_id = ? AND observed_at >= ?
+             WHERE beacon_id = ? AND observed_at >= ? AND is_simulated = ? AND observed_at <= ?
              ORDER BY observed_at DESC LIMIT 6`
           )
-          .all(asset.beacon_id, cutoffIso) as Array<{
+          .all(asset.beacon_id, cutoffIso, Number(isSimulated), new Date(nowMs).toISOString()) as Array<{
           anchor_id: string;
           azimuth_deg: number;
           elevation_deg: number;
@@ -156,34 +117,27 @@ export function runSensorFusionForAsset(
       : [];
 
   const evidence: string[] = [];
-  const isSimulated =
-    warehouse.positioning_mode === 'SIMULATED' ||
-    asset.data_source === 'SIMULATOR' ||
-    recentBle.some((b) => b.is_simulated === 1) ||
-    recentAoa.some((a) => a.is_simulated === 1);
-
-  // Sensor reliability components
-  const gwAvailability = gateways.length > 0 ? onlineGateways.length / gateways.length : 0;
-  const latestBleTs = recentBle[0] ? Date.parse(recentBle[0].observed_at) : Date.parse(asset.last_seen);
-  const freshnessSec = Math.max(0, (nowMs - latestBleTs) / 1000);
-  const freshnessScore = Math.max(0, Math.min(1, 1 - freshnessSec / 45));
-
-  const rssiValues = recentBle.map((r) => r.rssi);
-  const meanRssi = rssiValues.length ? rssiValues.reduce((a, b) => a + b, 0) / rssiValues.length : -75;
-  const rssiVar =
-    rssiValues.length > 1
-      ? rssiValues.reduce((sum, v) => sum + (v - meanRssi) ** 2, 0) / rssiValues.length
-      : 16;
-  const rssiStability = Math.max(0.2, Math.min(1, 1 - Math.sqrt(rssiVar) / 25));
-
-  const avgPacketLoss =
-    onlineGateways.length > 0
-      ? onlineGateways.reduce((s, g) => s + g.packet_loss_rate, 0) / onlineGateways.length
-      : 1;
-
-  const sensorReliability = Number(
-    Math.max(0.1, Math.min(0.99, 0.35 * gwAvailability + 0.35 * freshnessScore + 0.2 * rssiStability + 0.1 * (1 - avgPacketLoss))).toFixed(3)
-  );
+  const recentAoa = validFixes(rawAoa,asset.id,asset.warehouse_id,isSimulated);
+  const gatewayWeights = new Map<string,number>();
+  for (const gw of onlineGateways) {
+    const readings = recentBle.filter(row=>row.gateway_id===gw.id);
+    if (!readings.length) continue;
+    const levels = readings.map(row=>row.rssi);
+    const span = Math.max(...levels)-Math.min(...levels);
+    const unstable = levels.length>=3 && span>25;
+    if (unstable) qualityAlert(gw.id,isSimulated,'RSSI varied by '+span+' dB for '+asset.code+' within 20 seconds.',
+      'Inspect gateway placement and interference.');
+    const age = nowMs-Date.parse(readings[0].observed_at);
+    gatewayWeights.set(gw.id, Math.max(0.05,(1-gw.packet_loss_rate)*(1-age/25000)*(unstable?0.25:1)));
+  }
+  const gwAvailability = onlineGateways.length / Math.max(1,gateways.length);
+  const latestTs = Math.max(Date.parse(recentBle[0]?.observed_at) || 0, Date.parse(recentAoa[0]?.observed_at) || 0) || Date.parse(asset.last_seen);
+  const freshnessSec = Math.max(0,(nowMs-latestTs)/1000);
+  const freshnessScore = Math.max(0,1-freshnessSec/45);
+  const rssiStability = [...gatewayWeights.values()].reduce((sum,n)=>sum+n,0)/Math.max(1,gatewayWeights.size);
+  const weight = recentAoa.reduce((s,r)=>s+r.confidence,0);
+  const aoaQuality = weight/Math.max(1,recentAoa.length);
+  const sensorReliability = Number((0.15*gwAvailability + 0.3*freshnessScore + 0.55*Math.max(aoaQuality,rssiStability)).toFixed(3));
 
   // Critical safety rule: NEVER interpret missing BLE data as proof an asset has not moved.
   if (recentBle.length === 0 && recentAoa.length === 0) {
@@ -198,6 +152,8 @@ export function runSensorFusionForAsset(
     const movementState: MovementState = stale ? 'SIGNAL_LOST' : asset.movement_state;
 
     if (stale) {
+      db.prepare("UPDATE assets SET movement_state='SIGNAL_LOST',location_confidence=?,sensor_reliability=0,position_uncertainty_m=6.5 WHERE id=?")
+        .run(reducedConf,asset.id);
       createAlertIfNew({
         category: 'STALE_OBSERVATIONS',
         severity: 'MEDIUM',
@@ -224,7 +180,7 @@ export function runSensorFusionForAsset(
       movement_state: movementState,
       positioning_mode: warehouse.positioning_mode,
       evidence,
-      model_version: 'v1.2.0',
+      model_version: 'v1.3.0',
       inference_mode: options.useDeterministicFallback ? 'DETERMINISTIC_FALLBACK' : 'ML_MODEL',
       is_simulated: isSimulated,
       computed_at: new Date().toISOString(),
@@ -235,6 +191,19 @@ export function runSensorFusionForAsset(
   const zoneScores: Record<string, number> = {};
   const gwMap = new Map(onlineGateways.map((g) => [g.id, g]));
 
+  // Only a verified load can contribute a bounded zone likelihood.
+  const corroboration = db.prepare(`SELECT DISTINCT i.observed_zone_id AS zone FROM inventory_items i
+    JOIN identity_mappings m ON m.inventory_item_id=i.id AND m.asset_id=i.associated_asset_id
+    JOIN transfer_evidence e ON e.mapping_id=m.id
+    WHERE i.associated_asset_id=? AND m.status='CONFIRMED' AND e.resolution IS NULL
+    AND i.data_source=? AND i.last_seen>m.updated_at AND i.last_seen BETWEEN ? AND ?`)
+    .all(asset.id,asset.data_source,new Date(nowMs-6000).toISOString(),new Date(nowMs).toISOString());
+  const rfidZone = corroboration.length===1 ? corroboration[0].zone : null;
+  if (rfidZone) evidence.push('RFID support from verified load in '+rfidZone);
+  if (corroboration.length>1) evidence.push('Conflicting load reads excluded');
+  evidence.push(gatewayWeights.size+' active BLE gateways weighted by packet loss, freshness and signal variation');
+  const aoaX = recentAoa.reduce((v,r)=>v+r.calc_x!*r.confidence,0)/(weight || 1);
+  const aoaY = recentAoa.reduce((v,r)=>v+r.calc_y!*r.confidence,0)/(weight || 1);
   for (const z of zones) {
     const cx = (z.x_min + z.x_max) / 2;
     const cy = (z.y_min + z.y_max) / 2;
@@ -244,7 +213,7 @@ export function runSensorFusionForAsset(
       prior *= 0.6;
     }
 
-    let likelihood = 1.0;
+    let likelihood = rfidZone === z.id ? 1.8 : 1.0;
     if (!options.useDeterministicFallback && recentBle.length > 0) {
       // Bayesian RSSI likelihood from each observing online gateway
       const latestByGw = new Map<string, number>();
@@ -257,22 +226,20 @@ export function runSensorFusionForAsset(
         const gw = gwMap.get(gwId);
         if (!gw) continue;
         const dist = Math.hypot(cx - gw.x, cy - gw.y);
-        likelihood *= Math.max(0.05, rssiLikelihood(rssi, dist));
+        likelihood *= Math.max(0.05, rssiLikelihood(rssi, dist)) ** ((gatewayWeights.get(gwId) ?? 0) * (1-0.65*aoaQuality));
       }
     } else if (recentBle[0]) {
       // Deterministic strongest-RSSI gateway rule
-      const strongestGw = gwMap.get(recentBle[0].gateway_id);
+      const strongestGw = gwMap.get(recentBle.reduce((a,b)=>a.rssi>b.rssi?a:b).gateway_id);
       if (strongestGw && strongestGw.zone_id === z.id) {
         likelihood *= 2.5;
       }
     }
 
     // Validated AoA coordinates strongly sharpen zone posterior when in BLE_AOA or SIMULATED mode
-    if (recentAoa.length > 0 && recentAoa[0].calc_x !== null && recentAoa[0].calc_y !== null) {
-      const ax = recentAoa[0].calc_x;
-      const ay = recentAoa[0].calc_y;
-      const inside = ax >= z.x_min && ax <= z.x_max && ay >= z.y_min && ay <= z.y_max;
-      likelihood *= inside ? 6.0 : 0.12;
+    if (recentAoa.length) {
+      const inside = aoaX >= z.x_min && aoaX <= z.x_max && aoaY >= z.y_min && aoaY <= z.y_max;
+      likelihood *= (inside ? 12 : 0.08) ** aoaQuality;
     }
 
     zoneScores[z.id] = prior * likelihood;
@@ -303,20 +270,10 @@ export function runSensorFusionForAsset(
     recentAoa.length > 0 &&
     recentAoa.some((a) => a.calc_x !== null && a.calc_y !== null)
   ) {
-    const validAoa = recentAoa.filter((a) => a.calc_x !== null && a.calc_y !== null);
-    let wSum = 0;
-    let wx = 0;
-    let wy = 0;
-    for (const a of validAoa) {
-      const w = Math.max(0.1, a.confidence);
-      wx += (a.calc_x as number) * w;
-      wy += (a.calc_y as number) * w;
-      wSum += w;
-    }
-    estX = Number((wx / wSum).toFixed(2));
-    estY = Number((wy / wSum).toFixed(2));
+    estX = Number(aoaX.toFixed(2));
+    estY = Number(aoaY.toFixed(2));
     uncertaintyM = Number((0.45 + (1 - sensorReliability) * 1.1).toFixed(2));
-    evidence.push(`AoA CTE fusion from ${validAoa.length} anchor measurements (est. ±${uncertaintyM}m)`);
+    evidence.push(`AoA CTE fusion from ${recentAoa.length} anchor measurements (est. ±${uncertaintyM}m)`);
   } else if (warehouse.positioning_mode === 'BLE_RSSI_ZONE') {
     // Zone-level RSSI estimation only — explicitly no sub-meter coordinate claim
     estX = bestZoneRow ? Number(((bestZoneRow.x_min + bestZoneRow.x_max) / 2).toFixed(2)) : null;
@@ -324,20 +281,31 @@ export function runSensorFusionForAsset(
     uncertaintyM = Number((3.8 + (1 - bestProb) * 4.0).toFixed(2));
     evidence.push(`BLE RSSI Zone Estimation Mode: strongest zone ${bestZoneRow?.code ?? bestZone} (zone-level accuracy ±${uncertaintyM}m)`);
   } else if (bestZoneRow) {
-    estX = asset.est_x ?? Number(((bestZoneRow.x_min + bestZoneRow.x_max) / 2).toFixed(2));
-    estY = asset.est_y ?? Number(((bestZoneRow.y_min + bestZoneRow.y_max) / 2).toFixed(2));
-    uncertaintyM = Number((2.2 + (1 - sensorReliability) * 2.5).toFixed(2));
+    estX = Number(((bestZoneRow.x_min + bestZoneRow.x_max) / 2).toFixed(2));
+    estY = Number(((bestZoneRow.y_min + bestZoneRow.y_max) / 2).toFixed(2));
+    uncertaintyM = Number((4.0 + (1 - sensorReliability) * 2.5).toFixed(2));
     evidence.push(`RSSI + topology fusion in ${bestZoneRow.code} (${recentBle.length} BLE packets)`);
   }
 
   // Movement & Dwell state detection
   const zoneChanged = asset.current_zone_id && asset.current_zone_id !== bestZone;
-  const nowIso = new Date().toISOString();
-  const enteredAt = zoneChanged ? nowIso : asset.zone_entered_at;
+  const nowIso = new Date(latestTs).toISOString();
+  const enteredAt = zoneChanged || !asset.current_zone_id ? nowIso : asset.zone_entered_at;
+  if (!isSimulated && recentAoa.length && estX !== null && estY !== null) {
+    const last = db.prepare(`SELECT x,y,recorded_at FROM asset_positions WHERE asset_id=? AND is_simulated=0
+      AND uncertainty_m<2 AND recorded_at BETWEEN ? AND ? ORDER BY recorded_at DESC LIMIT 1`)
+      .get(asset.id,new Date(latestTs-10000).toISOString(),new Date(latestTs-1000).toISOString());
+    if (last) {
+      const distance = Math.hypot(estX-Number(last.x),estY-Number(last.y));
+      const elapsed = (latestTs-Date.parse(String(last.recorded_at)))/1000;
+      asset.speed_mps = distance>uncertaintyM ? Number((distance/elapsed).toFixed(2)) : 0;
+      db.prepare('UPDATE assets SET speed_mps=? WHERE id=?').run(asset.speed_mps,asset.id);
+    }
+  }
   const dwellSeconds = zoneChanged ? 0 : Math.max(0, Math.round((nowMs - Date.parse(enteredAt)) / 1000));
 
   let movementState: MovementState = asset.speed_mps > 0.2 ? 'MOVING' : 'STATIONARY';
-  if (dwellSeconds >= warehouse.dwell_threshold_sec && bestZoneRow?.zone_type === 'AISLE') {
+  if (movementState==='STATIONARY' && dwellSeconds >= warehouse.dwell_threshold_sec && bestZoneRow?.zone_type === 'AISLE') {
     movementState = 'DWELL_ANOMALY';
     evidence.push(`Abnormal aisle dwell: ${dwellSeconds}s exceeds ${warehouse.dwell_threshold_sec}s threshold`);
     createAlertIfNew({
@@ -356,6 +324,7 @@ export function runSensorFusionForAsset(
 
   // Record zone transition if changed
   if (zoneChanged && asset.current_zone_id) {
+    if (bestProb >= 0.5 && sensorReliability >= 0.45) assessRoute(asset.id,asset.current_zone_id,bestZone,isSimulated,nowIso);
     const prevDwell = Math.max(1, Math.round((nowMs - Date.parse(asset.zone_entered_at)) / 1000));
     db.prepare(
       `INSERT INTO zone_transitions (id, asset_id, from_zone_id, to_zone_id, dwell_before_sec, transition_ts, session_id, is_simulated)
@@ -431,7 +400,7 @@ export function runSensorFusionForAsset(
     movement_state: movementState,
     positioning_mode: warehouse.positioning_mode,
     evidence,
-    model_version: 'v1.2.0',
+    model_version: 'v1.3.0',
     inference_mode: options.useDeterministicFallback ? 'DETERMINISTIC_FALLBACK' : 'ML_MODEL',
     is_simulated: isSimulated,
     computed_at: nowIso,
@@ -460,121 +429,4 @@ export function runSensorFusionForAsset(
   );
 
   return result;
-}
-
-// B. RFID/BLE Identity Association & C. Cross-Sensor Reconciliation
-export function reconcileInventoryAndAssociations(): {
-  associationsCreated: number;
-  misplacedDetected: number;
-} {
-  const items = db
-    .prepare(
-      `SELECT i.*, s.sku_code, s.name as sku_name
-       FROM inventory_items i
-       JOIN skus s ON s.id = i.sku_id`
-    )
-    .all() as Array<{
-    id: string;
-    epc: string;
-    sku_id: string;
-    sku_code: string;
-    sku_name: string;
-    expected_bin_id: string;
-    expected_zone_id: string;
-    observed_bin_id: string | null;
-    observed_zone_id: string | null;
-    associated_asset_id: string | null;
-    status: string;
-    last_seen: string;
-  }>;
-
-  const assets = db.prepare('SELECT * FROM assets').all() as unknown as AssetRow[];
-  let associationsCreated = 0;
-  let misplacedDetected = 0;
-  const nowIso = new Date().toISOString();
-
-  for (const item of items) {
-    // Check cross-sensor discrepancy: item expected in one zone, observed via RFID in another
-    if (item.status === 'MISPLACED' && item.observed_zone_id && item.observed_zone_id !== item.expected_zone_id) {
-      misplacedDetected++;
-      createAlertIfNew({
-        category: 'MISPLACED_INVENTORY',
-        severity: 'HIGH',
-        related_entity_type: 'INVENTORY',
-        related_entity_id: item.id,
-        zone_id: item.observed_zone_id,
-        location_label: `${item.observed_zone_id} (Expected ${item.expected_zone_id})`,
-        ai_confidence: 0.92,
-        evidence: `EPC ${item.epc} (${item.sku_code}) observed by RFID reader in ${item.observed_zone_id}, but assigned storage bin ${item.expected_bin_id} is in ${item.expected_zone_id}.`,
-        recommended_action: `Verify physical carton at ${item.observed_zone_id} and return to bin ${item.expected_bin_id} or update slotting assignment.`,
-        is_simulated: true,
-      });
-    }
-
-    // If item is IN_TRANSIT without a confirmed cart association, find candidate carts in/near same zone
-    if (item.status === 'IN_TRANSIT' && !item.associated_asset_id) {
-      const candidates = assets
-        .map((a) => {
-          const sameZone = a.current_zone_id === (item.observed_zone_id ?? item.expected_zone_id);
-          const movingBonus = a.movement_state === 'MOVING' ? 0.25 : 0.1;
-          const timeDiffSec = Math.abs(Date.now() - Date.parse(a.last_seen)) / 1000;
-          const timeScore = Math.max(0, 1 - timeDiffSec / 30);
-          const score = Number(((sameZone ? 0.58 : 0.18) + movingBonus + 0.12 * timeScore).toFixed(3));
-          return { asset: a, score, sameZone };
-        })
-        .filter((c) => c.score >= 0.45)
-        .sort((a, b) => b.score - a.score);
-
-      if (candidates.length > 0) {
-        const top = candidates[0];
-        const ambiguous = candidates.length > 1 && candidates[1].score >= top.score - 0.15;
-        const status = ambiguous ? 'NEEDS_VERIFICATION' : 'CONFIRMED';
-
-        const existingMap = db
-          .prepare('SELECT id FROM identity_mappings WHERE inventory_item_id = ? AND asset_id = ?')
-          .get(item.id, top.asset.id) as { id: string } | undefined;
-
-        if (!existingMap) {
-          const mapId = `MAP-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          db.prepare(
-            `INSERT INTO identity_mappings (id, epc, inventory_item_id, asset_id, confidence, status, evidence_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            mapId,
-            item.epc,
-            item.id,
-            top.asset.id,
-            top.score,
-            status,
-            JSON.stringify([
-              `RFID shelf departure / transit event on EPC ${item.epc}`,
-              `BLE cart ${top.asset.code} in zone ${top.asset.current_zone_id} (${top.asset.movement_state})`,
-              ambiguous ? `Multiple candidate carts (${candidates.map((c) => c.asset.code).join(', ')}) — flagged for human review` : 'Single dominant cart trajectory match',
-            ]),
-            nowIso,
-            nowIso
-          );
-          associationsCreated++;
-          if (!ambiguous) {
-            db.prepare('UPDATE inventory_items SET associated_asset_id = ? WHERE id = ?').run(top.asset.id, item.id);
-          } else {
-            createAlertIfNew({
-              category: 'IDENTITY_MISMATCH',
-              severity: 'MEDIUM',
-              related_entity_type: 'INVENTORY',
-              related_entity_id: item.id,
-              zone_id: item.observed_zone_id ?? item.expected_zone_id,
-              location_label: item.observed_zone_id ?? item.expected_zone_id,
-              ai_confidence: top.score,
-              evidence: `Ambiguous RFID-to-BLE association for EPC ${item.epc}: candidates ${candidates.map((c) => `${c.asset.code} (${(c.score * 100).toFixed(0)}%)`).join(', ')}.`,
-              recommended_action: 'Operator verification required in Identity Registry to confirm carrying cart.',
-              is_simulated: true,
-            });
-          }
-        }
-      }
-    }
-  }
-
-  return { associationsCreated, misplacedDetected };
 }

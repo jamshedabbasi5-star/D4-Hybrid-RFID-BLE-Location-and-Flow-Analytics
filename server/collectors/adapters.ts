@@ -1,3 +1,4 @@
+import { observationTime } from '../fusion/quality.js';
 import crypto from 'node:crypto';
 import { db } from '../db.js';
 import type { DataSource } from '../types.js';
@@ -162,7 +163,9 @@ export function makeIdempotencyKey(parts: string[]): string {
 }
 
 export function ingestRfidObservation(input: RfidObservationInput): { deduplicated: boolean; eventId: string | null } {
-  if (!input.reader_id || !input.epc) {
+  input.observed_at = observationTime(input.observed_at, input.reader_id, input.is_simulated);
+  if (input.is_simulated !== (input.data_source === 'SIMULATOR')) throw new Error('Inconsistent observation source');
+  if (!input.reader_id || !input.epc || !Number.isFinite(input.rssi)) {
     throw new Error('RFID observation requires reader_id and epc');
   }
 
@@ -177,7 +180,7 @@ export function ingestRfidObservation(input: RfidObservationInput): { deduplicat
   }
 
   const tsMs = Date.parse(input.observed_at) || Date.now();
-  const dedupKey = `${input.reader_id}:${input.antenna_id}:${input.epc}`;
+  const dedupKey = `${input.data_source}:${input.reader_id}:${input.antenna_id}:${input.epc}`;
   const lastSeen = recentRfidReads.get(dedupKey);
   if (lastSeen && Math.abs(tsMs - lastSeen) < 1200) {
     return { deduplicated: true, eventId: null };
@@ -185,7 +188,7 @@ export function ingestRfidObservation(input: RfidObservationInput): { deduplicat
   recentRfidReads.set(dedupKey, tsMs);
 
   const now = new Date().toISOString();
-  const idempKey = makeIdempotencyKey(['RFID', input.reader_id, input.antenna_id, input.epc, input.observed_at]);
+  const idempKey = makeIdempotencyKey(['RFID', input.data_source, input.reader_id, input.antenna_id, input.epc, input.observed_at]);
   const obsId = `RFID-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   try {
@@ -234,36 +237,33 @@ export function ingestRfidObservation(input: RfidObservationInput): { deduplicat
     JSON.stringify({ antenna_id: input.antenna_id, phase_rad: input.phase_rad, doppler_hz: input.doppler_hz })
   );
 
-  // Update inventory item observation if registered
+  // Preserve delayed history for reporting without rewinding current inventory.
+  if (Date.now()-Date.parse(input.observed_at)>30000) return {deduplicated:false,eventId:evtId};
   const item = db
-    .prepare('SELECT id, expected_bin_id, expected_zone_id, associated_asset_id FROM inventory_items WHERE epc = ?')
-    .get(input.epc) as
-    | { id: string; expected_bin_id: string; expected_zone_id: string; associated_asset_id: string | null }
+    .prepare(`SELECT id, expected_bin_id, expected_zone_id, associated_asset_id, status, observed_zone_id
+      FROM inventory_items WHERE epc=? AND data_source=? AND (last_seen < ? OR last_reader_id IS NULL)
+        AND warehouse_id=(SELECT warehouse_id FROM rfid_readers WHERE id=?)`)
+    .get(input.epc, input.data_source, input.observed_at, input.reader_id) as
+    | { id: string; expected_bin_id: string; expected_zone_id: string; associated_asset_id: string | null; status:string; observed_zone_id:string|null }
     | undefined;
 
   if (item) {
-    const antenna = db.prepare('SELECT rack_id, zone_id FROM rfid_antennas WHERE id = ?').get(input.antenna_id) as
+    const antenna = db.prepare('SELECT rack_id, zone_id FROM rfid_antennas WHERE id = ? AND reader_id=?').get(input.antenna_id,input.reader_id) as
       | { rack_id: string | null; zone_id: string }
       | undefined;
     const obsZone = antenna?.zone_id ?? reader.zone_id;
     let obsBinId: string | null = null;
     if (antenna?.rack_id) {
-      const binMatch = db
-        .prepare('SELECT id FROM storage_bins WHERE rack_id = ? LIMIT 1')
-        .get(antenna.rack_id) as { id: string } | undefined;
-      obsBinId = binMatch?.id ?? null;
+      const bins = db.prepare('SELECT id FROM storage_bins WHERE rack_id=? LIMIT 2').all(antenna.rack_id);
+      if (bins.length===1) obsBinId=String(bins[0].id);
     }
-
-    const newStatus =
-      obsZone === item.expected_zone_id
-        ? item.associated_asset_id
-          ? 'IN_TRANSIT'
-          : 'IN_EXPECTED_BIN'
-        : 'MISPLACED';
+    const newStatus = item.associated_asset_id ? 'IN_TRANSIT'
+      : item.status==='DELIVERED' && item.observed_zone_id===obsZone ? 'DELIVERED'
+      : obsZone===item.expected_zone_id ? 'IN_EXPECTED_BIN' : 'MISPLACED';
 
     db.prepare(
       `UPDATE inventory_items
-       SET observed_zone_id = ?, observed_bin_id = COALESCE(?, observed_bin_id), last_rssi = ?, last_reader_id = ?, last_antenna_id = ?, last_seen = ?, status = ?
+       SET observed_zone_id = ?, observed_bin_id = ?, last_rssi = ?, last_reader_id = ?, last_antenna_id = ?, last_seen = ?, status = ?
        WHERE id = ?`
     ).run(obsZone, obsBinId, input.rssi, input.reader_id, input.antenna_id, input.observed_at, newStatus, item.id);
   }
@@ -276,6 +276,9 @@ export function ingestBleObservation(input: BleObservationInput): { deduplicated
     throw new Error('BLE observation requires gateway_id and beacon_id');
   }
 
+  input.observed_at = observationTime(input.observed_at, input.gateway_id, input.is_simulated);
+  if (input.is_simulated !== (input.data_source === 'SIMULATOR')) throw new Error('Inconsistent observation source');
+  if (!Number.isFinite(input.rssi)) throw new Error('Invalid BLE signal strength');
   const gw = db.prepare('SELECT id, zone_id, status FROM ble_gateways WHERE id = ?').get(input.gateway_id) as
     | { id: string; zone_id: string; status: string }
     | undefined;
@@ -287,7 +290,7 @@ export function ingestBleObservation(input: BleObservationInput): { deduplicated
   }
 
   const now = new Date().toISOString();
-  const idempKey = makeIdempotencyKey(['BLE', input.gateway_id, input.beacon_id, input.observed_at]);
+  const idempKey = makeIdempotencyKey(['BLE', input.data_source, input.gateway_id, input.beacon_id, input.observed_at]);
   const obsId = `BLE-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   try {
@@ -358,6 +361,10 @@ export function ingestBleObservation(input: BleObservationInput): { deduplicated
 }
 
 export function ingestAoaMeasurement(input: AoaMeasurementInput): { deduplicated: boolean; eventId: string | null } {
+  input.observed_at = observationTime(input.observed_at, input.anchor_id, input.is_simulated);
+  if (input.is_simulated !== (input.data_source === 'SIMULATOR')) throw new Error('Inconsistent observation source');
+  if (![input.azimuth_deg,input.elevation_deg,input.confidence,input.calc_x ?? 0,input.calc_y ?? 0].every(Number.isFinite))
+    throw new Error('Invalid AoA measurements');
   const anchor = db.prepare('SELECT id, zone_id, status, calibrated FROM aoa_anchors WHERE id = ?').get(input.anchor_id) as
     | { id: string; zone_id: string; status: string; calibrated: number }
     | undefined;
@@ -369,7 +376,7 @@ export function ingestAoaMeasurement(input: AoaMeasurementInput): { deduplicated
   }
 
   const now = new Date().toISOString();
-  const idempKey = makeIdempotencyKey(['AOA', input.anchor_id, input.beacon_id, input.observed_at]);
+  const idempKey = makeIdempotencyKey(['AOA', input.data_source, input.anchor_id, input.beacon_id, input.observed_at]);
   const obsId = `AOA-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   try {
